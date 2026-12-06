@@ -211,6 +211,13 @@ function dayFlows(items: DayItem[]): Array<{ currency: string; incoming: number;
 /** Суми дня по валютах в один рядок: «92 581 грн / 2 802 $ / 496 €»; нульові валюти пропускаємо */
 type DayFlow = ReturnType<typeof dayFlows>[number];
 
+/** Незведений рядок: банківський платіж без документа (як у розділі Банк) або чек / рахунок без платежу */
+function isOpenItem(item: DayItem): boolean {
+  if (item.kind === "unlinked") return true;
+  if (item.kind === "bank") return !(item.row.reconciledInBank ?? item.row.status === "full");
+  return false;
+}
+
 /** «1 чек», «2 рахунки», «1 чек і 1 рахунок» — що саме в дні без платежу */
 function unlinkedLabel(items: DayItem[]): string {
   const docs = items.flatMap((item) => (item.kind === "unlinked" ? [item.doc] : []));
@@ -272,6 +279,8 @@ export function CashLedgerPanel({
   const [bankLoading, setBankLoading] = useState(false);
   /** Банківські платежі з розгорнутими документами */
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  /** Фільтр «Не зведені»: лише банківські платежі без документа і чеки / рахунки без платежу */
+  const [onlyOpen, setOnlyOpen] = useState(false);
   /** Обрані плитки кас; null — без фільтра (усі каси) */
   const tilesKey = accountTitles.join("|");
   const activeTitles = useMemo(() => (tilesKey ? new Set(tilesKey.split("|")) : null), [tilesKey]);
@@ -480,11 +489,22 @@ export function CashLedgerPanel({
           kyivDay,
           balances,
           items: linked,
+          /** Усі рядки дня — для руху дня в шапці, навіть коли фільтр ховає частину рядків */
+          allItems: linked,
           unlinkedCount: unlinked.length,
           unlinkedSum: unlinked.reduce((sum, item) => sum + (item.kind === "unlinked" ? item.doc.amount : 0), 0),
         };
       });
   }, [rows, activeTitles, currencies, bankStatements, bankBalanceAt]);
+
+  /** Під фільтром «Не зведені» лишаються дні, де є що зводити, і лише такі рядки */
+  const shownDays = useMemo(() => {
+    if (!onlyOpen) return days;
+    return days
+      .map((day) => ({ ...day, items: day.items.filter(isOpenItem) }))
+      .filter((day) => day.items.length > 0);
+  }, [days, onlyOpen]);
+  const openCount = useMemo(() => days.reduce((sum, day) => sum + day.items.filter(isOpenItem).length, 0), [days]);
 
   /** Час останньої касовки по кожній касі: платіж до неї — «зведений» */
   /** Сьогодні (Київ): незведені платежі минулих днів підсвічуємо червоним */
@@ -536,17 +556,36 @@ export function CashLedgerPanel({
   return (
     <div className="grid grid-cols-1 items-start gap-2 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
       <div className="min-w-0">
-        {days.length === 0 ? (
+        {bankAccounts.length > 0 ? (
+          <div className="mb-2 flex items-center gap-1.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setOnlyOpen(false)}
+              className={`rounded-full px-3 py-1 font-medium transition ${!onlyOpen ? "bg-slate-700 text-white" : "bg-gray-100 text-gray-700 hover:bg-gray-200"}`}
+            >
+              Усі
+            </button>
+            <button
+              type="button"
+              onClick={() => setOnlyOpen(true)}
+              title="Банківські платежі без документа, чеки й рахунки без банківського платежу"
+              className={`rounded-full px-3 py-1 font-medium transition ${onlyOpen ? "bg-red-600 text-white" : "bg-gray-100 text-gray-700 hover:bg-gray-200"}`}
+            >
+              Не зведені ({openCount})
+            </button>
+          </div>
+        ) : null}
+        {shownDays.length === 0 ? (
           <div className="rounded-xl border border-gray-200 bg-white px-3 py-6 text-center text-sm text-gray-500 shadow-sm">
-            <p>{bankAccounts.length > 0 ? "Платежів немає." : "Готівкових платежів немає."}</p>
+            <p>{onlyOpen ? "Незведених немає." : bankAccounts.length > 0 ? "Платежів немає." : "Готівкових платежів немає."}</p>
           </div>
         ) : (
     <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
-      {days.map((day, dayIndex) => (
+      {shownDays.map((day, dayIndex) => (
         <section key={day.kyivDay} className="border-t border-gray-200 first:border-t-0">
           {/* Старт каси: рухи нижче цієї смуги вже всередині початкового залишку */}
           {day.kyivDay < CASH_RECONCILE_FROM_KYIV_DAY &&
-          (dayIndex === 0 || days[dayIndex - 1].kyivDay >= CASH_RECONCILE_FROM_KYIV_DAY) ? (
+          (dayIndex === 0 || shownDays[dayIndex - 1].kyivDay >= CASH_RECONCILE_FROM_KYIV_DAY) ? (
             <div className="flex flex-wrap items-center gap-x-2 border-b border-amber-200 bg-amber-100 px-2 py-1 text-[10px] font-semibold text-amber-950">
               <span>Старт каси: кінець дня {dayLabel(CASH_OPENING_KYIV_DAY)}</span>
               <span className="tabular-nums">
@@ -578,12 +617,12 @@ export function CashLedgerPanel({
                       <div className="shrink-0 font-bold uppercase tracking-wide">{dayLabel(day.kyivDay)}</div>
                       {day.unlinkedCount > 0 ? (
                         <div className="min-w-0 font-medium text-amber-800">
-                          ⚠ {unlinkedLabel(day.items)} без платежу ·{" "}
+                          ⚠ {unlinkedLabel(day.allItems)} без платежу ·{" "}
                           {money(Math.abs(day.unlinkedSum))} грн
                         </div>
                       ) : null}
                       {(() => {
-                        const flows = dayFlows(day.items);
+                        const flows = dayFlows(day.allItems);
                         return (
                           <div className="ml-auto flex flex-wrap justify-end gap-x-1.5 text-right font-medium tabular-nums">
                             <span className="whitespace-nowrap text-green-800">Вхідні: {flowAmounts(flows, (f) => f.incoming)},</span>
