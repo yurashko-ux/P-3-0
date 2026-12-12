@@ -118,6 +118,8 @@ function getWarehouseBalanceSourceLabel(source: WarehouseBalanceSource): string 
       return "live Altegio";
     case "native_stock":
       return "склад Kresco";
+    case "kresco_month_snapshot":
+      return "знімок Kresco";
     case "missing":
     default:
       return "немає даних";
@@ -2133,7 +2135,9 @@ export default async function FinanceReportPage({
                     <div className="flex justify-between items-center">
                       <div>
                         <p className="text-xs font-medium">
-                          {warehouseBalanceSource === "native_stock" ? "Баланс складу Kresco" : "Баланс складу Altegio"}
+                          {warehouseBalanceSource === "native_stock" || warehouseBalanceSource === "kresco_month_snapshot"
+                            ? "Баланс складу Kresco"
+                            : "Баланс складу Altegio"}
                         </p>
                         <p className="text-xs text-gray-400">
                           на {formatDateHuman(monthRange(selectedYear, selectedMonth).to)} · {warehouseBalanceSourceLabel}

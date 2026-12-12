@@ -16,6 +16,8 @@ export type WarehouseBalanceSource =
   | "monthly_snapshot"
   | "live_api"
   | "native_stock"
+  /** Місячний знімок залишків Kresco (warehouse_stock_month_snapshots) — основний склад після переходу на Kresco */
+  | "kresco_month_snapshot"
   | "missing";
 
 /** Кеш на процес: чи є колонка storageBreakdown (міграція 20260501120000) — щоб не викликати SELECT по неіснуючому полю (Prisma логує prisma:error навіть у catch) */
@@ -247,6 +249,21 @@ export async function getWarehouseBalanceForReportMonth(
         err instanceof Error ? err.message : err,
       );
     }
+  }
+
+  // Склад Kresco — основний (переоблік листопада 2026): якщо є місячний знімок Kresco, весь баланс беремо з нього.
+  // Інакше «Товари» = знімок Altegio − волосся Kresco змішували б дві системи (у листопаді Altegio менший на ~182 тис. грн).
+  const krescoSnapshot = await prisma.warehouseStockMonthSnapshot.aggregate({
+    where: { year, month, storage: { includeInFinanceReport: true } },
+    _sum: { valueUah: true },
+    _count: true,
+  });
+  const krescoTotal = Math.round((Number(krescoSnapshot._sum.valueUah) || 0) * 100) / 100;
+  if (krescoSnapshot._count > 0 && krescoTotal > 0) {
+    console.log(
+      `[finance/warehouse-balance] Знімок залишків Kresco за ${year}-${month}: total=${krescoTotal}, rows=${krescoSnapshot._count}`,
+    );
+    return { balance: krescoTotal, source: "kresco_month_snapshot", snapshotAt: null };
   }
 
   // findUnique без storageBreakdown: на проді до міграції колонки Prisma інакше генерує SELECT з неіснуючим полем і падає.
