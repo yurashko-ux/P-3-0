@@ -10,8 +10,9 @@
 import { prisma } from "@/lib/prisma";
 import { getDirectManager } from "@/lib/direct-masters/store";
 import { toKyivDay } from "@/lib/direct-stats-config";
+import { qrEventCounts } from "@/lib/lead-sources-offline";
 
-export type LeadSourceKind = "ads" | "organic" | "website";
+export type LeadSourceKind = "ads" | "organic" | "website" | "offline";
 
 export type LeadSourceRow = {
   id: string;
@@ -23,9 +24,11 @@ export type LeadSourceRow = {
   /** Приховано зі списку вибору (ручне призначення джерела) — статистику й уже проставлених лідів не чіпає. */
   hidden: boolean;
   sortOrder: number;
+  /** Офлайн (QR): номер у центрі QR і в посиланні /q/<номер>. */
+  qrNumber: number | null;
 };
 
-const DEFAULTS: Array<Omit<LeadSourceRow, "id">> = [
+const DEFAULTS: Array<Omit<LeadSourceRow, "id" | "qrNumber">> = [
   { code: "agency_2", name: "Агенція 1", mark: "💙", kind: "ads", enabled: true, hidden: false, sortOrder: 10 },
   { code: "agency_1", name: "Агенція 2", mark: "*", kind: "ads", enabled: true, hidden: false, sortOrder: 20 },
   { code: "organic", name: "Органіка", mark: null, kind: "organic", enabled: true, hidden: false, sortOrder: 30 },
@@ -34,7 +37,7 @@ const DEFAULTS: Array<Omit<LeadSourceRow, "id">> = [
 ];
 
 function asKind(value: string): LeadSourceKind {
-  if (value === "ads" || value === "organic" || value === "website") return value;
+  if (value === "ads" || value === "organic" || value === "website" || value === "offline") return value;
   return "ads";
 }
 
@@ -47,6 +50,7 @@ function toRow(row: {
   enabled: boolean;
   hidden?: boolean;
   sortOrder: number;
+  qrNumber?: number | null;
 }): LeadSourceRow {
   return {
     id: row.id,
@@ -57,6 +61,7 @@ function toRow(row: {
     enabled: row.enabled,
     hidden: row.hidden === true,
     sortOrder: row.sortOrder,
+    qrNumber: row.qrNumber ?? null,
   };
 }
 
@@ -445,11 +450,15 @@ export type LeadSourceStat = LeadSourceRow & {
   totalLeads: number;
   /** Емодзі першого повідомлення, привʼязані до цього джерела. Біля хмарки їх не малюємо. */
   triggerEmojis: string[];
+  /** Офлайн (QR): сканування і перші повідомлення в WhatsApp за місяць; подій за весь час — для заборони видалення. */
+  qrScans: number;
+  qrChats: number;
+  qrTotalEvents: number;
 };
 
 export async function leadSourceStats(monthKey: string): Promise<LeadSourceStat[]> {
   const sources = await ensureLeadSources();
-  const [clients, totalCounts, emojiRows] = await Promise.all([
+  const [clients, totalCounts, emojiRows, qrCounts] = await Promise.all([
     prisma.directClient.findMany({
       where: { leadAgency: { not: null }, includeInNewLeadsKpi: true },
       select: {
@@ -470,6 +479,7 @@ export async function leadSourceStats(monthKey: string): Promise<LeadSourceStat[
       select: { emoji: true, sourceCode: true },
       orderBy: { firstSeenAt: "asc" },
     }),
+    qrEventCounts(monthKey),
   ]);
   const totalByCode = new Map(totalCounts.map((c) => [c.leadAgency as string, c._count._all]));
   const emojisByCode = new Map<string, string[]>();
@@ -494,14 +504,20 @@ export async function leadSourceStats(monthKey: string): Promise<LeadSourceStat[
       paid: cohort.filter((client) => client.paidServiceDate).length,
       totalLeads: totalByCode.get(source.code) || 0,
       triggerEmojis: emojisByCode.get(source.code) || [],
+      qrScans: qrCounts.get(source.code)?.scans || 0,
+      qrChats: qrCounts.get(source.code)?.chats || 0,
+      qrTotalEvents: qrCounts.get(source.code)?.totalEvents || 0,
     };
   });
 }
 
 /** Чи є хоч один лід, прив'язаний до цього джерела (за весь час) — визначає, чи можна редагувати/видаляти. */
 export async function leadSourceHasAnyLead(code: string): Promise<boolean> {
-  const count = await prisma.directClient.count({ where: { leadAgency: code } });
-  return count > 0;
+  const [count, qrEvents] = await Promise.all([
+    prisma.directClient.count({ where: { leadAgency: code } }),
+    prisma.leadSourceQrEvent.count({ where: { sourceCode: code } }),
+  ]);
+  return count > 0 || qrEvents > 0;
 }
 
 /**

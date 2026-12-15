@@ -937,8 +937,10 @@ model LeadSource {
   /// Один знак біля хмарки. Порожньо для органіки і сайту.
   /// Емодзі в тексті першого повідомлення — окремо, їх може бути кілька (LeadSourceEmoji).
   mark      String?
-  /// ads | organic | website
+  /// ads | organic | website | offline
   kind      String
+  /// Офлайн (QR): порядковий номер у центрі QR і в посиланні /q/<номер>. Лише для kind = offline.
+  qrNumber  Int?     @unique
   enabled   Boolean  @default(true)
   /// Приховано зі списку вибору (напр. у ручному призначенні джерела для лідів без ad_id).
   /// Не впливає на вже проставлені ліди і статистику — лише на видимість у дропдаунах.
@@ -953,6 +955,22 @@ model LeadSource {
 
   @@index([kind])
   @@map("lead_sources")
+}
+
+/// Офлайн-джерело (QR на флаєрі): сканування посилання /q/<номер> і перше повідомлення в WhatsApp з кодом QR-<номер>.
+/// type = scan — кожне відкриття посилання; type = whatsapp — одна подія на номер WhatsApp і джерело.
+model LeadSourceQrEvent {
+  id         String   @id @default(uuid())
+  sourceCode String
+  type       String
+  waId       String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  @@unique([type, sourceCode, waId])
+  @@index([sourceCode, createdAt])
+  @@index([waId])
+  @@map("lead_source_qr_events")
 }
 
 /// Емодзі з першого вхідного повідомлення → джерело.

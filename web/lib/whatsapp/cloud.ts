@@ -160,6 +160,71 @@ export function sendWhatsAppText(to: string, body: string): Promise<WhatsAppSend
   return sendWhatsAppPayload(to, { type: "text", text: { body } }, body);
 }
 
+export type WhatsAppListRow = { id: string; title: string; description?: string };
+
+/** Повідомлення-список (до 10 рядків; назва рядка до 24 символів, опис до 72, кнопка до 20). */
+export function sendWhatsAppList(
+  to: string,
+  body: string,
+  buttonText: string,
+  rows: WhatsAppListRow[],
+): Promise<WhatsAppSendResult> {
+  return sendWhatsAppPayload(
+    to,
+    {
+      type: "interactive",
+      interactive: {
+        type: "list",
+        body: { text: body },
+        action: {
+          button: buttonText.slice(0, 20),
+          sections: [
+            {
+              rows: rows.slice(0, 10).map((r) => ({
+                id: r.id,
+                title: r.title.slice(0, 24),
+                ...(r.description ? { description: r.description.slice(0, 72) } : {}),
+              })),
+            },
+          ],
+        },
+      },
+    },
+    `${body} [список: ${rows.map((r) => r.title).join(" | ")}]`,
+  );
+}
+
+/** Завантажує медіа клієнта (фото) з Meta: спершу URL за media id, потім сам файл (обидва запити з токеном). */
+export async function downloadWhatsAppMedia(mediaId: string): Promise<{ data: ArrayBuffer; mime: string } | null> {
+  const token = whatsappAccessToken();
+  if (!token) return null;
+  try {
+    const metaRes = await fetch(`${GRAPH}/${mediaId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+    });
+    const meta = (await metaRes.json().catch(() => ({}))) as { url?: string; mime_type?: string };
+    if (!metaRes.ok || !meta.url) {
+      console.error("[whatsapp] Не вдалося отримати URL медіа", { mediaId, status: metaRes.status });
+      return null;
+    }
+    const fileRes = await fetch(meta.url, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!fileRes.ok) {
+      console.error("[whatsapp] Не вдалося завантажити медіа", { mediaId, status: fileRes.status });
+      return null;
+    }
+    return { data: await fileRes.arrayBuffer(), mime: meta.mime_type || "image/jpeg" };
+  } catch (error) {
+    console.error("[whatsapp] Помилка завантаження медіа", { mediaId, message: sanitize(String(error)) });
+    return null;
+  }
+}
+
 /** Повідомлення з кнопками (до 3 кнопок, назва кнопки до 20 символів). */
 export function sendWhatsAppButtons(
   to: string,

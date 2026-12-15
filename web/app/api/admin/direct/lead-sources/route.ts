@@ -6,6 +6,7 @@ import { getAuthContext } from "@/lib/auth-rbac";
 import { isPreviewDeploymentHost } from "@/lib/auth-preview";
 import { getTodayKyiv } from "@/lib/direct-stats-config";
 import { ensureLeadSources, leadSourceHasAnyLead, leadSourceStats, type LeadSourceKind } from "@/lib/lead-sources";
+import { nextQrNumber, qrLink } from "@/lib/lead-sources-offline";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -39,7 +40,7 @@ function cleanMark(value: unknown): string | null {
 }
 
 function cleanKind(value: unknown): LeadSourceKind | null {
-  if (value === "ads" || value === "organic" || value === "website") return value;
+  if (value === "ads" || value === "organic" || value === "website" || value === "offline") return value;
   return null;
 }
 
@@ -49,7 +50,11 @@ export async function GET(req: NextRequest) {
   }
   const month = monthKey(req);
   const sources = await leadSourceStats(month);
-  return NextResponse.json({ ok: true, month, sources });
+  return NextResponse.json({
+    ok: true,
+    month,
+    sources: sources.map((source) => ({ ...source, qrLink: source.qrNumber ? qrLink(source.qrNumber) : null })),
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -84,10 +89,12 @@ export async function POST(req: NextRequest) {
   }
   const code = `src_${Date.now().toString(36)}`;
   const sortOrder = Math.max(0, ...sources.map((source) => source.sortOrder)) + 10;
+  // Офлайн (QR): наступний порядковий номер — він у центрі QR і в посиланні /q/<номер>, змінювати його не можна
+  const qrNumber = kind === "offline" ? await nextQrNumber() : null;
   const created = await prisma.leadSource.create({
-    data: { code, name, mark, kind, sortOrder },
+    data: { code, name, mark, kind, sortOrder, qrNumber },
   });
-  console.log("[leads] Додано джерело", { code: created.code, kind, mark });
+  console.log("[leads] Додано джерело", { code: created.code, kind, mark, qrNumber });
   return NextResponse.json({ ok: true, id: created.id });
 }
 
@@ -136,11 +143,14 @@ export async function PATCH(req: NextRequest) {
     );
   }
   const name = cleanName(body?.name) || current.name;
-  // Органіку не перетворюємо на інший тип через цей ендпоінт — лише назва/знак.
+  // Органіку і офлайн (QR з номером) не перетворюємо на інший тип; інші типи не стають офлайном.
+  const requestedKind = cleanKind(body?.kind);
   const kind =
-    current.kind === "organic"
-      ? ("organic" as LeadSourceKind)
-      : cleanKind(body?.kind) || (current.kind as LeadSourceKind);
+    current.kind === "organic" || current.kind === "offline"
+      ? (current.kind as LeadSourceKind)
+      : requestedKind && requestedKind !== "offline"
+        ? requestedKind
+        : (current.kind as LeadSourceKind);
   // Знак тепер візуальний для всіх типів (у т.ч. органіка) — показується біля хмарки.
   const mark = cleanMark(body?.mark !== undefined ? body.mark : current.mark);
   if (kind === "ads" && !mark) {

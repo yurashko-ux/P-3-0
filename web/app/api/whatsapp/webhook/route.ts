@@ -1,26 +1,36 @@
 // Вебхук WhatsApp Cloud API (Meta): підтвердження адреси, вхідні повідомлення, статуси доставки.
-// Етап 1: журнал у KV і проста відповідь з кнопками — без логіки запису.
+// Етап 2: заявка на запис у 3 кроки (послуга → фото → день і час), сповіщення адмінам у Telegram — lib/whatsapp/booking.ts.
 // Пишемо лише тим, хто написав першим (відповідь у межах 24-годинного вікна).
 
 import { NextRequest, NextResponse } from "next/server";
 import {
   rememberWhatsApp,
   sendWhatsAppButtons,
+  sendWhatsAppList,
   sendWhatsAppText,
   whatsappMessageSeen,
   whatsappSignatureCheck,
   whatsappWebhookVerifyToken,
 } from "@/lib/whatsapp/cloud";
+import {
+  addBookingPhoto,
+  clearBookingPhotos,
+  getBookingPhotos,
+  handleBookingMessage,
+  kyivNow,
+  loadBookingState,
+  saveBookingState,
+  type BookingIO,
+} from "@/lib/whatsapp/booking";
+import { notifyAdminsAboutBooking, notifyAdminsAboutCall } from "@/lib/whatsapp/booking-telegram";
+import { parseQrRef, recordQrWhatsApp } from "@/lib/lead-sources-offline";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-/** Код готелю з QR-посилання: wa.me/<номер>?text=...HTL-XXXX */
+/** Старий формат коду готелю (HTL-XXXX) — лише позначка в журналі; нові QR мають код QR-<номер> (офлайн-джерела). */
 const HOTEL_CODE_RE = /\bHTL-[A-Z0-9-]{2,30}\b/i;
-
-const BUTTON_BOOK = "book";
-const BUTTON_ADMIN = "admin";
 
 type IncomingMessage = {
   from?: string;
@@ -158,7 +168,10 @@ async function handleChange(value: ChangeValue) {
 
     const text = incomingText(message);
     const hotelCode = text.match(HOTEL_CODE_RE)?.[0]?.toUpperCase() ?? null;
-    console.log("[whatsapp/webhook] Вхідне", { from, type: message.type, id: message.id, hotelCode });
+    // QR з флаєра: «… (QR-7)» → офлайн-джерело №7 (одна подія на номер WhatsApp)
+    const qrNumber = message.type === "text" ? parseQrRef(text) : null;
+    const qrSource = qrNumber ? await recordQrWhatsApp(qrNumber, from) : null;
+    console.log("[whatsapp/webhook] Вхідне", { from, type: message.type, id: message.id, hotelCode, qrNumber });
     await rememberWhatsApp({
       at: new Date().toISOString(),
       direction: "incoming",
@@ -166,10 +179,14 @@ async function handleChange(value: ChangeValue) {
       name: names.get(from) ?? null,
       messageId: message.id,
       type: message.type ?? null,
-      text: hotelCode ? `${text} {готель: ${hotelCode}}` : text,
+      text: qrSource
+        ? `${text} {QR ${qrNumber}: ${qrSource.name}}`
+        : hotelCode
+          ? `${text} {готель: ${hotelCode}}`
+          : text,
     });
 
-    await reply(from, message);
+    await reply(from, names.get(from) ?? null, message);
   }
 }
 
@@ -193,35 +210,27 @@ function incomingText(message: IncomingMessage): string {
   }
 }
 
-/** Етап 1: тестові відповіді, щоб перевірити весь ланцюжок Meta → вебхук → відповідь. */
-async function reply(to: string, message: IncomingMessage) {
-  const buttonId = message.interactive?.button_reply?.id;
-
-  if (buttonId === BUTTON_BOOK) {
-    await sendWhatsAppText(
-      to,
-      "Онлайн-запис через WhatsApp запрацює найближчим часом.\nOnline booking via WhatsApp is coming soon.",
-    );
-    return;
-  }
-  if (buttonId === BUTTON_ADMIN) {
-    await sendWhatsAppText(
-      to,
-      "Адміністратор відповість вам тут найближчим часом.\nOur administrator will reply here shortly.",
-    );
-    return;
-  }
-  if (message.type === "image") {
-    await sendWhatsAppText(to, "Дякуємо за фото! 📸\nThank you for the photo!");
-    return;
-  }
-
-  await sendWhatsAppButtons(
-    to,
-    "Вітаємо в Home Beauty! 👋\nWelcome to Home Beauty!\n\nОберіть, будь ласка / Please choose:",
-    [
-      { id: BUTTON_BOOK, title: "Записатися / Book" },
-      { id: BUTTON_ADMIN, title: "Адмін / Admin" },
-    ],
-  );
+/** Відповідь клієнту: сценарій заявки на запис (стан у KV, сповіщення адмінам у Telegram). */
+async function reply(to: string, name: string | null, message: IncomingMessage) {
+  const io: BookingIO = {
+    sendText: (body) => sendWhatsAppText(to, body),
+    sendButtons: (body, buttons) => sendWhatsAppButtons(to, body, buttons),
+    sendList: (body, buttonText, rows) => sendWhatsAppList(to, body, buttonText, rows),
+    loadState: () => loadBookingState(to),
+    saveState: (state) => saveBookingState(to, state),
+    addPhoto: (mediaId) => addBookingPhoto(to, mediaId),
+    getPhotos: () => getBookingPhotos(to),
+    clearPhotos: () => clearBookingPhotos(to),
+    notifyAdmins: (request) => notifyAdminsAboutBooking(request),
+    notifyAdminCall: (waId, clientName, state) => notifyAdminsAboutCall(waId, clientName, state),
+    now: kyivNow,
+  };
+  const request = await handleBookingMessage(io, to, name, {
+    type: message.type,
+    text: message.type === "text" ? message.text?.body : undefined,
+    buttonId: message.interactive?.button_reply?.id ?? null,
+    listId: message.interactive?.list_reply?.id ?? null,
+    imageId: message.type === "image" ? message.image?.id ?? null : null,
+  });
+  if (request) console.log("[whatsapp/webhook] Заявку на запис підтверджено", { id: request.id, service: request.service });
 }

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import Link from "next/link";
 import { invalidateLeadSourcesMapCache } from "@/app/admin/direct/_components/useLeadSourcesMap";
 
-type Kind = "ads" | "organic" | "website";
+type Kind = "ads" | "organic" | "website" | "offline";
 
 type Source = {
   id: string;
@@ -19,6 +19,12 @@ type Source = {
   paid: number;
   totalLeads: number;
   triggerEmojis?: string[];
+  /** Офлайн (QR): номер у центрі коду, посилання з QR, сканування і «написали в WhatsApp» за місяць. */
+  qrNumber?: number | null;
+  qrLink?: string | null;
+  qrScans?: number;
+  qrChats?: number;
+  qrTotalEvents?: number;
 };
 
 type EmojiRow = {
@@ -45,6 +51,7 @@ const KIND_LABEL: Record<Kind, string> = {
   ads: "Реклама",
   organic: "Органіка",
   website: "Сайт",
+  offline: "Офлайн (QR)",
 };
 
 // Готовий набір значків для "Знак" — візуально біля хмарки в Direct.
@@ -473,6 +480,8 @@ export default function LeadSourcesPage() {
   const [editName, setEditName] = useState("");
   const [editMark, setEditMark] = useState("");
   const [editKind, setEditKind] = useState<Kind>("ads");
+  // Офлайн-джерела, відмічені для «Макети для друку» (флаєри з QR кожного джерела в одному PDF)
+  const [printIds, setPrintIds] = useState<string[]>([]);
 
   const load = useCallback(async (nextMonth?: string) => {
     const query = nextMonth ? `?month=${encodeURIComponent(nextMonth)}` : "";
@@ -610,6 +619,17 @@ export default function LeadSourcesPage() {
             }}
           />
         </label>
+        {sources.some((source) => source.kind === "offline" && source.qrNumber) ? (
+          <a
+            className="btn btn-outline btn-sm"
+            href={`/print/flyers${printIds.length ? `?ids=${printIds.map(encodeURIComponent).join(",")}` : ""}`}
+            target="_blank"
+            rel="noreferrer"
+            title="Флаєри для друкарні: на кожне офлайн-джерело пара сторінок з його QR. Без галочок — усі офлайн-джерела."
+          >
+            Макети для друку{printIds.length ? ` (${printIds.length})` : ""}
+          </a>
+        ) : null}
         <button
           className="btn btn-primary btn-sm"
           type="button"
@@ -639,12 +659,26 @@ export default function LeadSourcesPage() {
             </thead>
             <tbody>
               {sources.map((source) => {
-                const canModify = source.kind !== "organic" && source.totalLeads === 0;
+                const canModify = source.kind !== "organic" && source.totalLeads === 0 && !source.qrTotalEvents;
                 const canEdit = source.kind === "organic" || canModify;
                 const triggers = source.triggerEmojis || [];
                 return (
                   <tr key={source.id} className={source.hidden ? "opacity-40" : undefined}>
                     <td className="whitespace-nowrap">
+                      {source.kind === "offline" && source.qrNumber ? (
+                        <input
+                          type="checkbox"
+                          className="checkbox checkbox-xs mr-2 align-middle"
+                          title="Додати в «Макети для друку»"
+                          checked={printIds.includes(source.id)}
+                          onChange={(event) =>
+                            setPrintIds((prev) =>
+                              event.target.checked ? [...prev, source.id] : prev.filter((id) => id !== source.id),
+                            )
+                          }
+                        />
+                      ) : null}
+                      {source.qrNumber ? <span className="mr-1 font-semibold">№{source.qrNumber}</span> : null}
                       {source.name}
                       {source.hidden ? (
                         <span className="ml-1 text-xs text-gray-400" title="Приховано зі списку вибору в ручному призначенні джерела">
@@ -653,6 +687,27 @@ export default function LeadSourcesPage() {
                       ) : null}
                     </td>
                     <td className="min-w-[22rem]">
+                      {source.kind === "offline" ? (
+                        <div className="flex flex-nowrap items-center gap-3 whitespace-nowrap text-sm">
+                          <span title="Відкрили посилання з QR (за місяць)">📷 скан: {source.qrScans || 0}</span>
+                          <span title="Написали в WhatsApp з кодом цього QR (за місяць)">💬 написали: {source.qrChats || 0}</span>
+                          <a
+                            className="btn btn-outline btn-xs"
+                            href={`/api/admin/direct/lead-sources/qr?id=${encodeURIComponent(source.id)}&download=1`}
+                            title={source.qrLink ? `QR веде на ${source.qrLink}` : undefined}
+                          >
+                            QR (SVG)
+                          </a>
+                          <a
+                            className="link text-xs text-gray-500"
+                            href={`/api/admin/direct/lead-sources/qr?id=${encodeURIComponent(source.id)}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            переглянути
+                          </a>
+                        </div>
+                      ) : (
                       <div className="flex flex-nowrap items-center gap-2 whitespace-nowrap">
                         <CloudMarkCell
                           sourceId={source.id}
@@ -665,6 +720,7 @@ export default function LeadSourcesPage() {
                           </span>
                         ) : null}
                       </div>
+                      )}
                     </td>
                     <td className="whitespace-nowrap">{KIND_LABEL[source.kind]}</td>
                     <td>{source.leads}</td>
@@ -682,7 +738,7 @@ export default function LeadSourcesPage() {
                             прибрати
                           </button>
                         ) : source.kind !== "organic" ? (
-                          <span className="text-xs text-gray-400" title="Є ліди з цим джерелом — видалення заборонено">
+                          <span className="text-xs text-gray-400" title="Є ліди або сканування з цим джерелом — видалення заборонено">
                             є ліди
                           </span>
                         ) : null}
@@ -731,8 +787,14 @@ export default function LeadSourcesPage() {
               <select className="select select-bordered select-sm" value={kind} onChange={(event) => setKind(event.target.value as Kind)}>
                 <option value="ads">Реклама</option>
                 <option value="website">Сайт</option>
+                <option value="offline">Офлайн (QR)</option>
               </select>
             </label>
+            {kind === "offline" ? (
+              <div className="max-w-xs pb-1 text-xs text-gray-500">
+                Напр. «Готель Леополіс — адмін Оксана». Номер QR присвоїться автоматично і більше не змінюється.
+              </div>
+            ) : null}
             {kind === "ads" ? (
               <label className="form-control">
                 <span className="label-text text-xs">Знак біля хмарки</span>
@@ -759,8 +821,8 @@ export default function LeadSourcesPage() {
             </label>
             <label className="form-control">
               <span className="label-text text-xs">Тип</span>
-              {editKind === "organic" ? (
-                <div className="flex h-8 items-center text-sm">{KIND_LABEL.organic}</div>
+              {editKind === "organic" || editKind === "offline" ? (
+                <div className="flex h-8 items-center text-sm">{KIND_LABEL[editKind]}</div>
               ) : (
                 <select className="select select-bordered select-sm" value={editKind} onChange={(event) => setEditKind(event.target.value as Kind)}>
                   <option value="ads">Реклама</option>
