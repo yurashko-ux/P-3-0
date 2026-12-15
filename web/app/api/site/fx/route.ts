@@ -7,7 +7,12 @@ import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
 
-const DEFAULT_ORIGINS = ["https://homebeauty-colour.vercel.app", "http://localhost:4321"];
+const DEFAULT_ORIGINS = [
+  "https://homeofbeauty.in.ua",
+  "https://www.homeofbeauty.in.ua",
+  "https://homebeauty-colour.vercel.app",
+  "http://localhost:4321",
+];
 
 function corsHeaders(req: NextRequest): Record<string, string> {
   const allowed = (process.env.SITE_ORIGINS || "")

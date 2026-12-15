@@ -12,7 +12,8 @@ const photosKey = (waId: string) => `${BOOKING_STATE_PREFIX}${waId}:photos`;
 const STATE_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_PHOTOS = 4;
 const DAYS_AHEAD = 10; // список WhatsApp — до 10 рядків
-const TIMES = ["09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00"];
+// Салон працює 10:00–20:00 щодня (листівка, грудень 2026) — початок візиту 10:00–19:00.
+const TIMES = ["10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00", "19:00"];
 
 /** Фраза з кнопок сайту: «Hi! I'd like to book AirTouch.» */
 const BOOK_PHRASE_RE = /\bi'?d like to book\b/i;
