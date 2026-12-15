@@ -41,7 +41,17 @@ export function parseQrRef(text: string): number | null {
 }
 
 export async function findOfflineSourceByNumber(qrNumber: number) {
-  return prisma.leadSource.findFirst({ where: { qrNumber, kind: "offline" } });
+  // qrNumber унікальний — findUnique, тип перевіряємо в коді
+  const source = await prisma.leadSource.findUnique({ where: { qrNumber } });
+  if (!source) {
+    console.warn("[qr] Джерело з таким номером QR не знайдено", { qrNumber });
+    return null;
+  }
+  if (source.kind !== "offline") {
+    console.warn("[qr] Номер QR належить не офлайн-джерелу", { qrNumber, kind: source.kind, code: source.code });
+    return null;
+  }
+  return source;
 }
 
 export async function nextQrNumber(): Promise<number> {
