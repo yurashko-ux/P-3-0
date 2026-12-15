@@ -22,6 +22,8 @@ export const BUTTON_ADMIN = "admin";
 const BUTTON_PICK_TIME = "bk:time";
 const BUTTON_CONFIRM = "bk:confirm";
 const BUTTON_SKIP_PHOTO = "bk:skip";
+// Кнопка не відкриває камеру (WhatsApp не дозволяє) — у відповідь бот показує, де камера в полі вводу
+const BUTTON_TAKE_PHOTO = "bk:photo";
 
 // Мають збігатися з послугами на сайті (homebeauty-colour/src/data/booking.mjs).
 export const BOOKING_SERVICES = [
@@ -258,9 +260,11 @@ async function askPhoto(io: BookingIO, state: BookingState) {
     `${state.service} — great choice!\n\n` +
       "Step 2 of 3 — send 1–3 photos of your hair and we'll tell you the price:\n" +
       "• daylight, no filters\n• hair loose, from the back\n• a photo of the look you like, if you have one\n\n" +
+      "📷 Tap the camera icon next to the message field to take a photo.\n" +
       "No photo right now? Tap “Skip photo”.\n" +
       "Крок 2 з 3 — надішліть фото волосся або натисніть «Skip photo».",
     [
+      { id: BUTTON_TAKE_PHOTO, title: "📷 Take photo now" },
       { id: BUTTON_SKIP_PHOTO, title: "Skip photo" },
       { id: BUTTON_ADMIN, title: "Admin" },
     ],
@@ -375,6 +379,19 @@ export async function handleBookingMessage(
     return null;
   }
 
+  if (msg.buttonId === BUTTON_TAKE_PHOTO) {
+    await io.sendButtons(
+      "Tap 📷 (camera) right next to the message field below, take a photo of your hair from the back and send it here.\n" +
+        "On a computer: tap 📎 / + and choose a photo.\n" +
+        "Натисніть 📷 біля поля для повідомлення внизу і надішліть фото волосся.",
+      [
+        { id: BUTTON_SKIP_PHOTO, title: "Skip photo" },
+        { id: BUTTON_ADMIN, title: "Admin" },
+      ],
+    );
+    return null;
+  }
+
   // Фото необов'язкове: «Skip photo» і «Pick a time» ведуть до вибору дня
   if (msg.buttonId === BUTTON_PICK_TIME || msg.buttonId === BUTTON_SKIP_PHOTO) {
     if (!state.service) return askService(io).then(() => null);
@@ -443,6 +460,7 @@ export async function handleBookingMessage(
         ]);
       } else {
         await io.sendButtons("Please send a photo of your hair 📷 (daylight, from the back), or tap “Skip photo”.", [
+          { id: BUTTON_TAKE_PHOTO, title: "📷 Take photo now" },
           { id: BUTTON_SKIP_PHOTO, title: "Skip photo" },
           { id: BUTTON_ADMIN, title: "Admin" },
         ]);
