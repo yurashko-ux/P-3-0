@@ -333,8 +333,9 @@ function monthRange(year: number, month: number): {
   from: string;
   to: string;
 } {
-  const fromDate = new Date(year, month - 1, 1);
-  const toDate = new Date(year, month, 0); // останній день місяця
+  // UTC, щоб межі місяця не зсувались від часового поясу сервера
+  const fromDate = new Date(Date.UTC(year, month - 1, 1));
+  const toDate = new Date(Date.UTC(year, month, 0)); // останній день місяця
   return {
     from: formatDateISO(fromDate),
     to: formatDateISO(toDate),
@@ -933,7 +934,8 @@ export default async function FinanceReportPage({
   const today = new Date();
   const defaultReportMonth = getDefaultFinanceReportMonth(today);
 
-  const reportSource = searchParams?.source === "kresco" ? "kresco" : "altegio";
+  // Основне джерело — Kresco (листопад 2026 зійшовся з Altegio); Altegio — за ?source=altegio
+  const reportSource = searchParams?.source === "altegio" ? "altegio" : "kresco";
   const selectedYear = searchParams?.year
     ? Number(searchParams.year)
     : defaultReportMonth.year;
@@ -1051,12 +1053,12 @@ export default async function FinanceReportPage({
       <div className="flex flex-col gap-1 md:flex-row md:items-end md:justify-between">
         <div>
           <Link
-            href={`/admin/finance-report?year=${selectedYear}&month=${selectedMonth}${reportSource === "kresco" ? "" : "&source=kresco"}`}
+            href={`/admin/finance-report?year=${selectedYear}&month=${selectedMonth}${reportSource === "kresco" ? "&source=altegio" : ""}`}
             className="text-xs text-blue-600 underline"
           >
-            {reportSource === "kresco" ? "Дані Kresco · показати Altegio" : "Показати дані Kresco"}
+            {reportSource === "kresco" ? "Показати дані Altegio" : "Дані Altegio · показати Kresco"}
           </Link>
-          <h1 className="text-base sm:text-lg font-semibold">Фінансовий звіт (Altegio)</h1>
+          <h1 className="text-base sm:text-lg font-semibold">Фінансовий звіт ({reportSource === "kresco" ? "Kresco" : "Altegio"})</h1>
           {summary && (
             <p className="text-xs text-gray-500">
               Період:{" "}
@@ -1076,6 +1078,7 @@ export default async function FinanceReportPage({
           className="flex flex-wrap items-center gap-2 text-xs sm:text-sm"
           method="GET"
         >
+          {reportSource === "altegio" ? <input type="hidden" name="source" value="altegio" /> : null}
           <label className="flex items-center gap-1 sm:gap-2">
             <span className="text-gray-600 text-xs sm:text-sm">Місяць:</span>
             <select
