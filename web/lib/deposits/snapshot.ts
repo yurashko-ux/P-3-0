@@ -2,9 +2,12 @@
 // Реєстр не змінює; новий рахунок отримує залишок Altegio як стартовий баланс.
 
 import { fetchChainClientDeposits } from "@/lib/altegio/client-deposits";
+import { kvWrite } from "@/lib/kv";
 import { prisma } from "@/lib/prisma";
 
 const EPS = 0.01;
+/** Час останнього успішного знімка: altegioBalanceAt змінюється лише на рахунках зі зміною залишку. */
+export const DEPOSIT_SNAPSHOT_LAST_RUN_KEY = "deposits:snapshot:lastRunAt";
 
 /** Запитів до БД: 2 читання, createMany, updateMany і один update на кожен змінений рахунок. */
 export async function captureClientDepositSnapshot() {
@@ -79,6 +82,9 @@ export async function captureClientDepositSnapshot() {
   }
 
   const total = Math.round(deposits.reduce((sum, d) => sum + d.balance, 0) * 100) / 100;
+  await kvWrite.setRaw(DEPOSIT_SNAPSHOT_LAST_RUN_KEY, now.toISOString()).catch((err) => {
+    console.warn("[deposits/snapshot] Не збережено час знімка в KV:", err);
+  });
   console.log("[deposits/snapshot] ✅ Знімок залишків", { count: deposits.length, total, created: newOnes.length, updated });
   return { fetched: deposits.length, total, created: newOnes.length, updated, zeroed: emptied.length, skipped: false };
 }
