@@ -83,6 +83,7 @@
 .fl-info b { font-weight: 600; }
 .fl-phone { left: 0; right: 0; top: 168mm; display: flex; justify-content: center; align-items: center; gap: 2.5mm; font-size: 10.5pt; font-weight: 600; letter-spacing: .02em; }
 .fl-phone svg { width: 5.6mm; height: 5.6mm; }
+.fl-phone small { font-size: 6.2pt; font-weight: 500; letter-spacing: .04em; color: var(--muted); border-left: .25mm solid #d6c3a8; padding-left: 2.5mm; }
 .fl-map { left: 10mm; top: 178.5mm; width: 85mm; height: 23mm; }
 .fl-map img { display: block; width: 100%; height: 100%; }
 

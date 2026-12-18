@@ -180,6 +180,8 @@ export function BackSide({ sourceId, qrNumber, qrSrc }: { sourceId: string; qrNu
       </div>
       <div className="fl-abs fl-phone">
         <svg className="fl-i" viewBox="0 0 24 24">{WA_ICON}</svg>+380 93 00 07 800
+        {/* Номер салону — лише WhatsApp (Direct-менеджер англійською); звичайні дзвінки приймає адміністратор без англійської */}
+        <small>WhatsApp only · chat &amp; calls</small>
       </div>
       <div className="fl-abs fl-map">
         {/* eslint-disable-next-line @next/next/no-img-element */}
