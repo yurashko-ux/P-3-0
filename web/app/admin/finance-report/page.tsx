@@ -402,7 +402,7 @@ async function getSummaryForMonth(
   discountDetails: DiscountVisitDetail[]; // Деталізація знижок по клієнтах/датах візитів
   salaryBreakdown: FinanceExpenseBreakdownItem[]; // Деталізація ЗП по працівниках/мітках з фінансових транзакцій Altegio
   rentBreakdown: FinanceExpenseBreakdownItem[]; // Деталізація оренди з фінансових транзакцій або ручного fallback
-  encashment: number; // Інкасація: Собівартість + Чистий прибуток власника + Оренда - Закуплений товар - Інвестиції [+ ФОП Ореховська до 10.2026] - Повернення - Завдатки
+  encashment: number; // Інкасація: Собівартість + Чистий прибуток власника + Оренда - Закуплений товар - Інвестиції [+ ФОП Ореховська до 10.2026] - Повернення + Завдатки
   encashmentFactAltegio: number; // Сума всіх фінансових операцій Altegio з призначенням "Інкасація" за період
   encashmentFactBreakdown: EncashmentFactBreakdown;
   fopOrekhovskaPayments: number; // Сума платежів з ФОП Ореховська (0 з 10.2026)
@@ -626,7 +626,7 @@ async function getSummaryForMonth(
       : 0;
     
     // Розраховуємо інкасацію: Собівартість + Чистий прибуток власника + Оренда - Закуплений товар - Інвестиції
-    // (+ Платежі з ФОП Ореховська лише до 01.10.2026) - Повернення - Завдатки
+    // (+ Платежі з ФОП Ореховська лише до 01.10.2026) - Повернення + Завдатки
     const cost = goods?.cost || 0;
     // Шукаємо "Закуплений товар" в різних варіантах назв
     const productPurchase = expenses?.byCategory["Product purchase"] || 
@@ -725,7 +725,7 @@ async function getSummaryForMonth(
 
     // Розраховуємо інкасацію за формулою:
     // Собівартість + Чистий прибуток власника + Оренда - Закуплений товар - Інвестиції
-    // (+ Платежі з ФОП Ореховська лише до 01.10.2026) - Повернення - Завдатки
+    // (+ Платежі з ФОП Ореховська лише до 01.10.2026) - Повернення + Завдатки
     // ВАЖЛИВО: Використовуємо той самий ownerProfit, який показується в UI (profit - management)
 
     // Знаходимо статтю "Повернення"
@@ -734,7 +734,7 @@ async function getSummaryForMonth(
                    expenses?.byCategory["Return"] ||
                    0;
     
-    const encashment = cost + ownerProfit + rent - productPurchase - investments + fopOrekhovskaPayments - returns - deposits;
+    const encashment = cost + ownerProfit + rent - productPurchase - investments + fopOrekhovskaPayments - returns + deposits;
     
     // Логуємо для діагностики
     const productPurchaseValue = expenses?.byCategory["Product purchase"] || 
@@ -764,8 +764,8 @@ async function getSummaryForMonth(
       management,
       encashment,
       accountingTaxesTotal,
-      calculation: `${cost} + ${ownerProfit} + ${rent} - ${productPurchase} - ${investments} + ${fopOrekhovskaPayments} - ${returns} - ${deposits}`,
-      expected: cost + ownerProfit + rent - productPurchase - investments + fopOrekhovskaPayments - returns - deposits,
+      calculation: `${cost} + ${ownerProfit} + ${rent} - ${productPurchase} - ${investments} + ${fopOrekhovskaPayments} - ${returns} + ${deposits}`,
+      expected: cost + ownerProfit + rent - productPurchase - investments + fopOrekhovskaPayments - returns + deposits,
       actual: encashment,
       // Додаткова діагностика для перевірки, що ownerProfit правильний
       ownerProfitCalculation: `${profit} - ${management} = ${ownerProfit}`,
@@ -1307,7 +1307,7 @@ export default async function FinanceReportPage({
             const rentLocal = rent;
             
             // Розраховуємо інкасацію
-            const encashmentLocal = costLocal + ownerProfitLocal + rentLocal - productPurchaseLocal - investmentsLocal + fopOrekhovskaPaymentsLocal - returnsLocal - deposits;
+            const encashmentLocal = costLocal + ownerProfitLocal + rentLocal - productPurchaseLocal - investmentsLocal + fopOrekhovskaPaymentsLocal - returnsLocal + deposits;
             const encashmentDifferenceLocal = encashmentFactAltegio - encashmentLocal;
             const ownerConfirmedPayments = encashmentConfirmationSummary.payments.filter(
               (p) => p.status === "owner_confirmed",
@@ -1454,7 +1454,7 @@ export default async function FinanceReportPage({
                             <p>+ Платежі з ФОП Ореховська {formatMoney(fopOrekhovskaPaymentsLocal)} грн.</p>
                           ) : null}
                           <p>- Повернення {formatMoney(returnsLocal)} грн.</p>
-                          <p>- Завдатки, отримані і не списані в місяці {formatMoney(deposits)} грн.</p>
+                          <p>+ Завдатки, отримані і не списані в місяці {formatMoney(deposits)} грн.</p>
                         </div>
                       </CollapsibleSection>
                     </div>
@@ -2090,7 +2090,7 @@ export default async function FinanceReportPage({
             const fopOrekhovskaPaymentsLocal = sumFopOrekhovskaPayments(expenses, selectedYear, selectedMonth);
             
             // Перераховуємо інкасацію використовуючи локальні значення
-            const encashmentLocal = costLocal + ownerProfitLocal + rent - productPurchaseLocal - investmentsLocal + fopOrekhovskaPaymentsLocal - returnsLocal - deposits;
+            const encashmentLocal = costLocal + ownerProfitLocal + rent - productPurchaseLocal - investmentsLocal + fopOrekhovskaPaymentsLocal - returnsLocal + deposits;
             
             // Логуємо для діагностики
             console.log(`[finance-report] 📊 Інкасація локальний розрахунок:`, {
@@ -2103,8 +2103,8 @@ export default async function FinanceReportPage({
               returnsLocal,
               deposits,
               accountingTaxesTotal,
-              calculation: `${costLocal} + ${ownerProfitLocal} + ${rent} - ${productPurchaseLocal} - ${investmentsLocal} + ${fopOrekhovskaPaymentsLocal} - ${returnsLocal} - ${deposits}`,
-              expected: costLocal + ownerProfitLocal + rent - productPurchaseLocal - investmentsLocal + fopOrekhovskaPaymentsLocal - returnsLocal - deposits,
+              calculation: `${costLocal} + ${ownerProfitLocal} + ${rent} - ${productPurchaseLocal} - ${investmentsLocal} + ${fopOrekhovskaPaymentsLocal} - ${returnsLocal} + ${deposits}`,
+              expected: costLocal + ownerProfitLocal + rent - productPurchaseLocal - investmentsLocal + fopOrekhovskaPaymentsLocal - returnsLocal + deposits,
               actual: encashmentLocal,
             });
             
