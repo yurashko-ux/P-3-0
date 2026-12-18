@@ -2,6 +2,7 @@
 // Реєстр не змінює; новий рахунок отримує залишок Altegio як стартовий баланс.
 
 import { fetchChainClientDeposits } from "@/lib/altegio/client-deposits";
+import { saveDepositMonthStartIfFirstDay } from "@/lib/finance/encashment-deposits";
 import { kvWrite } from "@/lib/kv";
 import { prisma } from "@/lib/prisma";
 
@@ -84,6 +85,10 @@ export async function captureClientDepositSnapshot() {
   const total = Math.round(deposits.reduce((sum, d) => sum + d.balance, 0) * 100) / 100;
   await kvWrite.setRaw(DEPOSIT_SNAPSHOT_LAST_RUN_KEY, now.toISOString()).catch((err) => {
     console.warn("[deposits/snapshot] Не збережено час знімка в KV:", err);
+  });
+  // 1-го числа знімок о 03:30 = залишок на початок місяця для інкасації
+  await saveDepositMonthStartIfFirstDay(total, now).catch((err) => {
+    console.warn("[deposits/snapshot] Не збережено залишок на початок місяця:", err);
   });
   console.log("[deposits/snapshot] ✅ Знімок залишків", { count: deposits.length, total, created: newOnes.length, updated });
   return { fetched: deposits.length, total, created: newOnes.length, updated, zeroed: emptied.length, skipped: false };
