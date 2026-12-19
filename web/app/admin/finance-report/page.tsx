@@ -1459,11 +1459,6 @@ export default async function FinanceReportPage({
             
             // Розраховуємо в доларах (якщо курс встановлено)
             const ownerProfitUSD = exchangeRate > 0 ? ownerProfitLocal / exchangeRate : 0;
-            // Зміна складу «Волосся» — лише довідка: інвентаризація (приходи заднім числом) її роздуває.
-            const hairStockDiff: number | null =
-              warehouseGoodsHairSplit && previousWarehouseGoodsHairSplit
-                ? warehouseGoodsHairSplit.hairUah - previousWarehouseGoodsHairSplit.hairUah
-                : null;
             // «Потрібно закупити волосся» = продано за собівартістю − закуплено (прийомка), не менше 0.
             // null — прийомку з Altegio не отримано.
             const hairCostForPurchaseDisplay: number | null =
@@ -1573,12 +1568,11 @@ export default async function FinanceReportPage({
                           )}
                         </div>
                       </div>
-                      {/* Звідки береться сума: продано, закуплено, зміна складу волосся */}
+                      {/* Звідки береться сума: продано і закуплено волосся (склад — у блоці 4) */}
                       <div className="mt-1 space-y-0.5 text-[11px] text-gray-600">
                         {[
                           { label: "Продано волосся за собівартістю", uah: hairGoodsCostDashboard, signed: false },
                           { label: "Волосся закуплено (прийомка)", uah: hairReceiptsUah, signed: false },
-                          { label: "Зміна складу волосся", uah: hairStockDiff, signed: true },
                         ].map((row) => (
                           <div key={row.label} className="flex justify-between">
                             <span>{row.label}</span>
