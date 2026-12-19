@@ -66,8 +66,8 @@ import {
   formatEncashmentReceiptDisplayUah,
 } from "@/lib/finance/encashment-receipt-totals";
 import {
+  encashmentOwnerParts,
   shouldIncludeFopOrekhovskaInEncashment,
-  sumFopOrekhovskaPayments,
 } from "@/lib/finance/fop-orekhovska-payments";
 import type { DiscountVisitDetail } from "@/lib/altegio/records";
 import { buildAltegioClientsSearchUrl } from "@/app/admin/direct/_components/direct-client-table-activity";
@@ -497,7 +497,7 @@ async function getSummaryForMonth(
   discountDetails: DiscountVisitDetail[]; // Деталізація знижок по клієнтах/датах візитів
   salaryBreakdown: FinanceExpenseBreakdownItem[]; // Деталізація ЗП по працівниках/мітках з фінансових транзакцій Altegio
   rentBreakdown: FinanceExpenseBreakdownItem[]; // Деталізація оренди з фінансових транзакцій або ручного fallback
-  encashment: number; // Інкасація: Собівартість + Чистий прибуток власника + Оренда - Закуплений товар - Інвестиції [+ ФОП Ореховська до 10.2026] - Повернення + Завдатки
+  encashment: number; // Інкасація: Собівартість + Чистий прибуток власника + Оренда (до 11.2026) - Закуплений товар - Інвестиції + Оплачено власницею (ФОП Ореховська; до 10.2026 і з 11.2026) - Повернення + Завдатки
   encashmentFactAltegio: number; // Сума всіх фінансових операцій Altegio з призначенням "Інкасація" за період
   encashmentFactBreakdown: EncashmentFactBreakdown;
   fopOrekhovskaPayments: number; // Сума платежів з ФОП Ореховська (0 з 10.2026)
@@ -834,7 +834,9 @@ async function getSummaryForMonth(
     const profit = totalIncome - totalExpenses;
     const ownerProfit = profit - management;
     
-    const fopOrekhovskaPayments = sumFopOrekhovskaPayments(expenses, year, month);
+    // З 11.2026 оренда й інші витрати власниці — одним рядком «Оплачено власницею» (рахунок «ФОП Ореховська»)
+    const ownerParts = encashmentOwnerParts(expenses, rent, year, month);
+    const fopOrekhovskaPayments = ownerParts.ownerPaid;
     if (fopOrekhovskaPayments > 0) {
       console.log(
         `[finance-report] ✅ ФОП Ореховська у інкасації (${year}-${month}): ${fopOrekhovskaPayments} грн.`,
@@ -852,7 +854,7 @@ async function getSummaryForMonth(
                    expenses?.byCategory["Return"] ||
                    0;
     
-    const encashment = cost + ownerProfit + rent - productPurchase - investments + fopOrekhovskaPayments - returns + encashmentDeposits.amount;
+    const encashment = cost + ownerProfit + ownerParts.rentInEncashment - productPurchase - investments + fopOrekhovskaPayments - returns + encashmentDeposits.amount;
     
     // Логуємо для діагностики
     const productPurchaseValue = expenses?.byCategory["Product purchase"] || 
@@ -882,8 +884,8 @@ async function getSummaryForMonth(
       management,
       encashment,
       accountingTaxesTotal,
-      calculation: `${cost} + ${ownerProfit} + ${rent} - ${productPurchase} - ${investments} + ${fopOrekhovskaPayments} - ${returns} + ${encashmentDeposits.amount}`,
-      expected: cost + ownerProfit + rent - productPurchase - investments + fopOrekhovskaPayments - returns + encashmentDeposits.amount,
+      calculation: `${cost} + ${ownerProfit} + ${ownerParts.rentInEncashment} - ${productPurchase} - ${investments} + ${fopOrekhovskaPayments} - ${returns} + ${encashmentDeposits.amount}`,
+      expected: cost + ownerProfit + ownerParts.rentInEncashment - productPurchase - investments + fopOrekhovskaPayments - returns + encashmentDeposits.amount,
       actual: encashment,
       // Додаткова діагностика для перевірки, що ownerProfit правильний
       ownerProfitCalculation: `${profit} - ${management} = ${ownerProfit}`,
@@ -1430,8 +1432,9 @@ export default async function FinanceReportPage({
                                0;
             
             const includeFopOrekhovska = shouldIncludeFopOrekhovskaInEncashment(selectedYear, selectedMonth);
-            const fopOrekhovskaPaymentsLocal = sumFopOrekhovskaPayments(expenses, selectedYear, selectedMonth);
-            const rentLocal = rent;
+            const ownerPartsLocal = encashmentOwnerParts(expenses, rent, selectedYear, selectedMonth);
+            const fopOrekhovskaPaymentsLocal = ownerPartsLocal.ownerPaid;
+            const rentLocal = ownerPartsLocal.rentInEncashment;
             
             // Розраховуємо інкасацію
             const encashmentLocal = costLocal + ownerProfitLocal + rentLocal - productPurchaseLocal - investmentsLocal + fopOrekhovskaPaymentsLocal - returnsLocal + encashmentComponents.deposits;
@@ -1574,11 +1577,27 @@ export default async function FinanceReportPage({
                         <div className="text-xs text-gray-400 mt-1 space-y-0.5">
                           <p>Собівартість {formatMoney(costLocal)} грн.</p>
                           <p>+ Чистий прибуток власника {formatMoney(ownerProfitLocal)} грн.</p>
-                          <p>+ Оренда {formatMoney(rentLocal)} грн.</p>
+                          {ownerPartsLocal.ownerMode ? null : <p>+ Оренда {formatMoney(rentLocal)} грн.</p>}
                           <p>- Закуплений товар {formatMoney(productPurchaseLocal)} грн.</p>
                           <p>- Інвестиції {formatMoney(investmentsLocal)} грн.</p>
                           {includeFopOrekhovska ? (
                             <p>+ Платежі з ФОП Ореховська {formatMoney(fopOrekhovskaPaymentsLocal)} грн.</p>
+                          ) : null}
+                          {ownerPartsLocal.ownerMode ? (
+                            <>
+                              <p>+ Оплачено власницею (ФОП Ореховська) {formatMoney(fopOrekhovskaPaymentsLocal)} грн.</p>
+                              {/* Лише стаття й сума: платежі однієї статті разом */}
+                              {Array.from(
+                                ownerPartsLocal.ownerPaidItems.reduce(
+                                  (map, item) => map.set(item.purpose, (map.get(item.purpose) || 0) + item.amount),
+                                  new Map<string, number>(),
+                                ),
+                              ).map(([purpose, amount]) => (
+                                <p key={purpose} className="pl-3 text-[11px]">
+                                  · {purpose}: {formatMoney(amount)} грн.
+                                </p>
+                              ))}
+                            </>
                           ) : null}
                           <p>- Повернення {formatMoney(returnsLocal)} грн.</p>
                           <p>+ {encashmentDepositsLabel} {formatMoney(encashmentComponents.deposits)} грн.</p>
@@ -2129,10 +2148,11 @@ export default async function FinanceReportPage({
                                expenses?.byCategory["Return"] ||
                                0;
             
-            const fopOrekhovskaPaymentsLocal = sumFopOrekhovskaPayments(expenses, selectedYear, selectedMonth);
+            const ownerPartsLocal = encashmentOwnerParts(expenses, rent, selectedYear, selectedMonth);
+            const fopOrekhovskaPaymentsLocal = ownerPartsLocal.ownerPaid;
             
             // Перераховуємо інкасацію використовуючи локальні значення
-            const encashmentLocal = costLocal + ownerProfitLocal + rent - productPurchaseLocal - investmentsLocal + fopOrekhovskaPaymentsLocal - returnsLocal + encashmentComponents.deposits;
+            const encashmentLocal = costLocal + ownerProfitLocal + ownerPartsLocal.rentInEncashment - productPurchaseLocal - investmentsLocal + fopOrekhovskaPaymentsLocal - returnsLocal + encashmentComponents.deposits;
             
             // Логуємо для діагностики
             console.log(`[finance-report] 📊 Інкасація локальний розрахунок:`, {
@@ -2145,8 +2165,8 @@ export default async function FinanceReportPage({
               returnsLocal,
               deposits,
               accountingTaxesTotal,
-              calculation: `${costLocal} + ${ownerProfitLocal} + ${rent} - ${productPurchaseLocal} - ${investmentsLocal} + ${fopOrekhovskaPaymentsLocal} - ${returnsLocal} + ${encashmentComponents.deposits}`,
-              expected: costLocal + ownerProfitLocal + rent - productPurchaseLocal - investmentsLocal + fopOrekhovskaPaymentsLocal - returnsLocal + encashmentComponents.deposits,
+              calculation: `${costLocal} + ${ownerProfitLocal} + ${ownerPartsLocal.rentInEncashment} - ${productPurchaseLocal} - ${investmentsLocal} + ${fopOrekhovskaPaymentsLocal} - ${returnsLocal} + ${encashmentComponents.deposits}`,
+              expected: costLocal + ownerProfitLocal + ownerPartsLocal.rentInEncashment - productPurchaseLocal - investmentsLocal + fopOrekhovskaPaymentsLocal - returnsLocal + encashmentComponents.deposits,
               actual: encashmentLocal,
             });
             

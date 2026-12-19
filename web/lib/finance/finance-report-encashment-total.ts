@@ -8,7 +8,7 @@ import {
 } from "@/lib/altegio";
 import { getDepositsAttributedToMonth } from "@/lib/altegio/deposit-attribution";
 import { getEncashmentDeposits } from "@/lib/finance/encashment-deposits";
-import { sumFopOrekhovskaPayments } from "@/lib/finance/fop-orekhovska-payments";
+import { encashmentOwnerParts } from "@/lib/finance/fop-orekhovska-payments";
 
 function formatDateISO(d: Date): string {
   return d.toISOString().slice(0, 10);
@@ -176,12 +176,13 @@ export async function getFinanceReportEncashmentTotalUah(
 
   const profit = totalIncome - totalExpenses;
   const ownerProfit = profit - management;
-  const fopOrekhovskaPayments = sumFopOrekhovskaPayments(expenses, year, month);
+  const ownerParts = encashmentOwnerParts(expenses, rent, year, month);
+  const fopOrekhovskaPayments = ownerParts.ownerPaid;
   const returns =
     expenses?.byCategory["Повернення"] ||
     expenses?.byCategory["Returns"] ||
     expenses?.byCategory["Return"] ||
     0;
 
-  return cost + ownerProfit + rent - productPurchase - investments + fopOrekhovskaPayments - returns + deposits;
+  return cost + ownerProfit + ownerParts.rentInEncashment - productPurchase - investments + fopOrekhovskaPayments - returns + deposits;
 }
