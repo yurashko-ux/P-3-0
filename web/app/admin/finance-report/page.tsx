@@ -755,13 +755,7 @@ async function getSummaryForMonth(
     ]);
     const deposits = depositsAttributed.total;
     const depositDetails = depositsAttributed.items;
-    const encashmentDeposits = await getEncashmentDeposits({
-      year,
-      month,
-      attributed: depositsAttributed,
-      loadAttributed: (y, m) =>
-        withFinanceReportArchive(y, m, "deposits", () => getDepositsAttributedToMonth({ year: y, month: m })),
-    });
+    const encashmentDeposits = await getEncashmentDeposits({ year, month, attributed: depositsAttributed });
     const management = expenses?.byCategory["Управління"] || expenses?.byCategory["Управление"] || 0;
     
     // Розраховуємо прибуток та чистий прибуток власника
@@ -1600,7 +1594,12 @@ export default async function FinanceReportPage({
                             </>
                           ) : null}
                           <p>- Повернення {formatMoney(returnsLocal)} грн.</p>
-                          <p>+ {encashmentDepositsLabel} {formatMoney(encashmentComponents.deposits)} грн.</p>
+                          {encashmentComponents.deposits !== 0 || encashmentDepositsLabel !== "Завдатки клієнтів, які не прийшли" ? (
+                            <p>
+                              {encashmentComponents.deposits < 0 ? "-" : "+"} {encashmentDepositsLabel}{" "}
+                              {formatMoney(Math.abs(encashmentComponents.deposits))} грн.
+                            </p>
+                          ) : null}
                         </div>
                       </CollapsibleSection>
                     </div>
