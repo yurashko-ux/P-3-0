@@ -1,5 +1,6 @@
 // Платежі з ФОП Ореховська у формулі інкасації фінзвіту.
 // З 01.10.2026 статтю прибрано і суму більше не додаємо до інкасації.
+import { expenseCategoryLabel } from "@/lib/finance/expense-category-aliases";
 
 export const FOP_OREKHOVSKA_ENCASHMENT_CUTOFF = { year: 2026, month: 10 } as const;
 
@@ -84,7 +85,7 @@ export function listOwnerPaidTransactions(
     })
     .map((t) => ({
       date: String(t.date || "").slice(0, 10),
-      purpose: t.expense?.title || t.expense?.name || "Без статті",
+      purpose: expenseCategoryLabel(t.expense?.title || t.expense?.name || "Без статті"),
       comment: String(t.comment || "").split("\n")[0].trim(),
       amount: Math.round(Math.abs(Number(t.amount) || 0) * 100) / 100,
     }))

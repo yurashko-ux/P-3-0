@@ -1459,14 +1459,15 @@ export default async function FinanceReportPage({
             
             // Розраховуємо в доларах (якщо курс встановлено)
             const ownerProfitUSD = exchangeRate > 0 ? ownerProfitLocal / exchangeRate : 0;
-            // «Потрібно закупити волосся»: склад «Волосся» зменшився за місяць — закупка на суму зменшення,
-            // склад виріс або не змінився — 0. null — немає знімка залишків Kresco за котрийсь із двох місяців.
+            // Зміна складу «Волосся» — лише довідка: інвентаризація (приходи заднім числом) її роздуває.
             const hairStockDiff: number | null =
               warehouseGoodsHairSplit && previousWarehouseGoodsHairSplit
                 ? warehouseGoodsHairSplit.hairUah - previousWarehouseGoodsHairSplit.hairUah
                 : null;
+            // «Потрібно закупити волосся» = продано за собівартістю − закуплено (прийомка), не менше 0.
+            // null — прийомку з Altegio не отримано.
             const hairCostForPurchaseDisplay: number | null =
-              hairStockDiff == null ? null : hairStockDiff < 0 ? Math.abs(hairStockDiff) : 0;
+              hairReceiptsUah == null ? null : Math.max(0, hairGoodsCostDashboard - hairReceiptsUah);
             const hairCostForPurchaseDisplayUSD =
               hairCostForPurchaseDisplay != null && exchangeRate > 0 ? hairCostForPurchaseDisplay / exchangeRate : null;
 

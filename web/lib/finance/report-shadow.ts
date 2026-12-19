@@ -3,19 +3,8 @@
 import { fetchExpensesSummary, fetchFinanceSummary, fetchGoodsSalesSummary } from "@/lib/altegio";
 import { fetchKrescoFinanceSummary } from "@/lib/finance/report-kresco";
 import { prisma } from "@/lib/prisma";
+import { EXPENSE_CATEGORY_ALIASES } from "@/lib/finance/expense-category-aliases";
 
-/** Статті з API Altegio під назвами, що зберігаються в операціях Kresco. */
-const EXPENSE_CATEGORY_ALIASES: Record<string, string> = {
-  "Miscellaneous expenses": "Інші витрати",
-  "Consumables purchase": "Закупівля матеріалів",
-  "Маркетинг": "Маркетинг CMM",
-  "Product purchase": "Закупівля товарів",
-  "Закуплено товару": "Закупівля товарів",
-  "Закуплений товар": "Закупівля товарів",
-  "Team salaries": "Зарплата співробітникам",
-  "Rent": "Оренда",
-  "Taxes and fees": "Податки та збори",
-};
 
 /** Direction у старих рядках ненадійний: доходи й перекази не є витратами звіту. */
 function isExpensePurpose(purpose: string): boolean {
