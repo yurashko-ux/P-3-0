@@ -14,6 +14,8 @@ import {
   type DepositAttributedItem,
 } from "@/lib/altegio/deposit-attribution";
 import { getEncashmentDeposits } from "@/lib/finance/encashment-deposits";
+import { revenueWeightedUsdWorkingRate } from "@/lib/fx/monthly-rate";
+import { getLeadsMonthStats, type LeadsMonthStats } from "@/lib/finance/leads-month-stats";
 import { withFinanceReportArchive } from "@/lib/finance/report-archive";
 import {
   fetchKrescoExpensesSummary,
@@ -105,6 +107,96 @@ function getAltegioClientUrl(client: Pick<DiscountVisitDetail, "clientId" | "cli
   const query = clientName || (client.clientId ? String(client.clientId) : "");
   if (!query) return null;
   return buildAltegioClientsSearchUrl(query);
+}
+
+/** Знижки місяця: виручка Altegio і Kresco вже після знижок, тож у розходи вони не йдуть — лише інформація. */
+function DiscountsGroup({ discountAmount, discountDetails }: { discountAmount: number; discountDetails: DiscountVisitDetail[] }) {
+  const discountForAccountingTaxes = discountAmount || 0;
+  const discountVisitDetails = Array.isArray(discountDetails) ? discountDetails : [];
+  const discountDetailsTotal = discountVisitDetails.reduce((sum, row) => sum + (Number(row.discount) || 0), 0);
+  const undistributedDiscount = Math.round((discountForAccountingTaxes - discountDetailsTotal) * 100) / 100;
+  return (
+    <CollapsibleGroup
+      title="Знижки (сума вже врахована в обороті)"
+      totalFormatted={formatMoney(discountForAccountingTaxes)}
+      defaultCollapsed={true}
+    >
+      {discountForAccountingTaxes > 0 && (
+        <div className="flex justify-between items-center bg-red-50 px-1 py-0.5 rounded">
+          <span className="text-xs font-medium">Знижки</span>
+          <span className="text-xs font-bold">
+            {formatMoney(discountForAccountingTaxes)} грн.
+          </span>
+        </div>
+      )}
+      {discountVisitDetails.length > 0 && (
+        <div className="rounded border border-red-100 bg-white px-1 py-1">
+          <div className="mb-1 flex justify-between gap-2 text-[11px] text-gray-500">
+            <span>Деталізація знижок по клієнтах і датах візитів</span>
+            <span className="font-semibold text-gray-700">
+              {discountVisitDetails.length} рядків · деталізовано {formatMoney(discountDetailsTotal)} з {formatMoney(discountForAccountingTaxes)} грн.
+            </span>
+          </div>
+          <div className="space-y-0.5 pr-1">
+            {discountVisitDetails.map((row, idx) => {
+              const clientUrl = getAltegioClientUrl(row);
+              const clientLabel = row.clientName || row.clientLastName;
+              return (
+                <div
+                  key={`${row.visitId || row.recordId || idx}-${row.serviceTitle}-${row.discount}`}
+                  className="grid grid-cols-[2rem_1.2fr_0.9fr_1.2fr_auto] items-start gap-2 rounded bg-red-50/60 px-1 py-0.5 text-[11px]"
+                >
+                  <span className="font-semibold text-gray-600">
+                    {row.visitDate ? new Date(row.visitDate).getDate() : "-"}
+                  </span>
+                  {clientUrl ? (
+                    <a
+                      href={clientUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-medium text-blue-700 underline-offset-2 hover:underline"
+                      title={`Відкрити клієнта в Altegio: ${clientLabel}`}
+                    >
+                      {clientLabel}
+                    </a>
+                  ) : (
+                    <span className="font-medium text-gray-800">{clientLabel}</span>
+                  )}
+                  <span className="truncate text-gray-600" title={row.staffName || "без майстра"}>
+                    {row.staffName || "без майстра"}
+                  </span>
+                  <span className="truncate text-gray-500" title={row.serviceTitle}>
+                    {row.serviceTitle}
+                  </span>
+                  <span className="font-bold text-red-700">
+                    {formatMoney(row.discount)} грн.
+                  </span>
+                </div>
+              );
+            })}
+            {Math.abs(undistributedDiscount) >= 1 && (
+              <div className="grid grid-cols-[2rem_1.2fr_0.9fr_1.2fr_auto] items-start gap-2 rounded bg-yellow-50 px-1 py-0.5 text-[11px]">
+                <span className="font-semibold text-yellow-700">-</span>
+                <span className="font-medium text-yellow-800">Нерозподілено</span>
+                <span className="text-yellow-700">без майстра</span>
+                <span className="text-yellow-700">
+                  Z-звіт / товари / інші знижки без деталізації в records
+                </span>
+                <span className="font-bold text-yellow-800">
+                  {formatMoney(undistributedDiscount)} грн.
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {discountForAccountingTaxes > 0 && discountVisitDetails.length === 0 && (
+        <p className="rounded bg-yellow-50 px-1 py-0.5 text-[11px] text-yellow-700">
+          Деталізація по візитах недоступна: сума знижок взята з агрегованого звіту Altegio.
+        </p>
+      )}
+    </CollapsibleGroup>
+  );
 }
 
 function getWarehouseBalanceSourceLabel(source: WarehouseBalanceSource): string {
@@ -390,6 +482,8 @@ async function getSummaryForMonth(
   manualExpenses: number | null;
   manualFields: Record<string, number>; // Ручні поля витрат
   exchangeRate: number; // Курс долара
+  exchangeRateSource: "manual" | "weighted" | "none"; // ручне поле або робочий курс, зважений на виручку днів
+  leadsStats: LeadsMonthStats | null; // Ліди / консультації / нові клієнти з розділу «Ліди»
   warehouseBalance: number; // Баланс складу на останній день місяця
   previousMonthWarehouseBalance: number; // Баланс складу попереднього місяця для звірки руху
   warehouseBalanceDiff: number; // Різниця балансу складу між поточним та попереднім місяцем
@@ -399,7 +493,7 @@ async function getSummaryForMonth(
   /** Та сама розбивка за попередній місяць — для різниці по складах */
   previousWarehouseGoodsHairSplit: WarehouseGoodsHairSplit | null;
   hairPurchaseAmount: number; // Сума для закупівлі волосся з урахуванням різниці складу, округлена до більшого до 10000
-  discountAmount: number; // Сума знижки Altegio за період (у блоці #2: окремий підрозділ "Знижки")
+  discountAmount: number; // Сума знижки Altegio за період — для інформації в блоці #1, оборот уже після знижок
   discountDetails: DiscountVisitDetail[]; // Деталізація знижок по клієнтах/датах візитів
   salaryBreakdown: FinanceExpenseBreakdownItem[]; // Деталізація ЗП по працівниках/мітках з фінансових транзакцій Altegio
   rentBreakdown: FinanceExpenseBreakdownItem[]; // Деталізація оренди з фінансових транзакцій або ручного fallback
@@ -478,6 +572,7 @@ async function getSummaryForMonth(
 
   // Отримуємо курс долара з KV
   let exchangeRate = 0;
+  let exchangeRateSource: "manual" | "weighted" | "none" = "none";
   try {
     const kvModule = await import("@/lib/kv");
     const kvReadModule = kvModule.kvRead;
@@ -503,6 +598,7 @@ async function getSummaryForMonth(
   } catch (err) {
     console.error("[finance-report] Failed to read exchange rate:", err);
   }
+  if (exchangeRate > 0) exchangeRateSource = "manual";
 
   // Баланс складу Altegio: snapshot/live API рахує мінусові залишки як 0.
   // Поточний і попередній місяць незалежні, тому читаємо їх паралельно.
@@ -560,6 +656,18 @@ async function getSummaryForMonth(
     }
 
     const summary = (summarySettled[0] as PromiseFulfilledResult<FinanceSummary>).value;
+
+    // Курс: ручне поле має пріоритет, інакше — робочий курс днів, зважений на виручку
+    if (!(exchangeRate > 0)) {
+      const weightedRate = await revenueWeightedUsdWorkingRate(summary.incomeDaily, from, to).catch((err) => {
+        console.warn("[finance-report] Не пораховано середньозважений курс:", err);
+        return null;
+      });
+      if (weightedRate) {
+        exchangeRate = weightedRate;
+        exchangeRateSource = "weighted";
+      }
+    }
 
     const settled = await Promise.allSettled([
       useKresco
@@ -639,10 +747,11 @@ async function getSummaryForMonth(
                        expenses?.byCategory["Инвестиции в салон"] || 
                        expenses?.byCategory["Інвестиції"] ||
                        0;
-    const [discountAmount, discountDetails, depositsAttributed] = await Promise.all([
+    const [discountAmount, discountDetails, depositsAttributed, leadsStats] = await Promise.all([
       withFinanceReportArchive(year, month, "discountTotal", () => fetchFinanceReportDiscountTotal(year, month)),
       withFinanceReportArchive(year, month, "discountDetails", () => fetchFinanceReportDiscountDetails(year, month)),
       withFinanceReportArchive(year, month, "deposits", () => getDepositsAttributedToMonth({ year, month })),
+      getLeadsMonthStats(year, month),
     ]);
     const deposits = depositsAttributed.total;
     const depositDetails = depositsAttributed.items;
@@ -702,7 +811,7 @@ async function getSummaryForMonth(
     const marketingTotal = marketingBaseTotal;
     const taxes = taxesFromAPI + taxesExtraManual;
     const otherExpensesTotal = miscExpensesFromAPI + deliveryFromAPI + consumablesFromAPI + stationeryFromAPI + salonCleaningFromAPI + productsForGuestsFromAPI + hairSalesCommissionFromAPI + acquiring + terminalFromAPI + utilitiesFromAPI + repairFromAPI;
-    const accountingTaxesTotal = accounting + taxes + discountAmount;
+    const accountingTaxesTotal = accounting + taxes; // знижки вже в обороті
     const expensesWithoutSalary = rent + marketingTotal + otherExpensesTotal + accountingTaxesTotal;
     const totalExpenses = salary + expensesWithoutSalary;
     const expenseBreakdowns = buildFinanceExpenseBreakdowns(expenses, {
@@ -822,6 +931,8 @@ async function getSummaryForMonth(
       manualExpenses, 
       manualFields, 
       exchangeRate,
+      exchangeRateSource,
+      leadsStats,
       warehouseBalance,
       previousMonthWarehouseBalance: previousMonthBalance,
       warehouseBalanceDiff,
@@ -864,6 +975,8 @@ async function getSummaryForMonth(
       manualExpenses: null,
       manualFields: {},
       exchangeRate: 0,
+      exchangeRateSource: "none" as const,
+      leadsStats: null,
       warehouseBalance: 0,
       previousMonthWarehouseBalance: 0,
       warehouseBalanceDiff: 0,
@@ -971,6 +1084,8 @@ export default async function FinanceReportPage({
     manualExpenses,
     manualFields,
     exchangeRate,
+    exchangeRateSource,
+    leadsStats,
     warehouseBalance,
     warehouseBalanceDiff,
     warehouseBalanceSource,
@@ -1053,7 +1168,7 @@ export default async function FinanceReportPage({
   const marketingTotal_dashboard = marketingBaseTotal_dashboard;
   const taxes_dashboard = taxesFromAPI_dashboard + taxesExtraManual_dashboard;
   const otherExpensesTotal_dashboard = miscExpensesFromAPI_dashboard + deliveryFromAPI_dashboard + consumablesFromAPI_dashboard + stationeryFromAPI_dashboard + salonCleaningFromAPI_dashboard + productsForGuestsFromAPI_dashboard + hairSalesCommissionFromAPI_dashboard + acquiring_dashboard + terminalFromAPI_dashboard + utilitiesFromAPI_dashboard + repairFromAPI_dashboard;
-  const accountingTaxesTotal_dashboard = accounting_dashboard + taxes_dashboard + discountAmount;
+  const accountingTaxesTotal_dashboard = accounting_dashboard + taxes_dashboard; // знижки вже в обороті
   const expensesWithoutSalary_dashboard = rent_dashboard + marketingTotal_dashboard + otherExpensesTotal_dashboard + accountingTaxesTotal_dashboard;
   const totalExpensesDashboard = salary_dashboard + expensesWithoutSalary_dashboard;
   const profitDashboard = servicesDashboard + totalIncomeDashboard - totalExpensesDashboard;
@@ -1288,7 +1403,7 @@ export default async function FinanceReportPage({
             const marketingTotal = marketingBaseTotal;
             const taxes = taxesFromAPI + taxesExtraManual;
             const otherExpensesTotal = miscExpensesFromAPI + deliveryFromAPI + consumablesFromAPI + stationeryFromAPI + salonCleaningFromAPI + productsForGuestsFromAPI + hairSalesCommissionFromAPI + acquiring + terminalFromAPI + utilitiesFromAPI + repairFromAPI;
-            const accountingTaxesTotal = accounting + taxes + discountAmount;
+            const accountingTaxesTotal = accounting + taxes; // знижки вже в обороті
             const expensesWithoutSalary = rent + marketingTotal + otherExpensesTotal + accountingTaxesTotal;
             const totalExpenses = salary + expensesWithoutSalary;
 
@@ -1346,11 +1461,11 @@ export default async function FinanceReportPage({
                 <section className="card bg-base-100 shadow-sm relative flex-1">
                   <div className="absolute top-2 right-2 w-6 h-6 bg-red-500 text-white rounded-full flex items-center justify-center text-sm font-bold z-10">3</div>
                   <div className="card-body p-1.5 space-y-1">
-                    <h2 className="card-title text-xs font-semibold mb-1">Управління та інвестиції</h2>
-                    
+                    <h2 className="card-title text-xs font-semibold mb-1">Управління, закупки, інвестиції, завдатки</h2>
+
                     {(managementCalculated > 0 || productPurchase > 0 || investments > 0 || deposits > 0) && (
                       <CollapsibleGroup
-                        title="Управління та інвестиції завдатки"
+                        title="Деталізація"
                         totalFormatted={formatMoney(managementInvestmentsTotal)}
                         defaultCollapsed={true}
                       >
@@ -1592,23 +1707,19 @@ export default async function FinanceReportPage({
 
                       // Обчислюємо суми
                       const salary = salaryFromAPI; // Тільки з API, без ручного введення
-                      const discountForAccountingTaxes = discountAmount || 0;
                       const marketingBaseTotal = cmmFromAPI + targetFromAPI + advertisingFromAPI + direct; // База для CAC: без знижки
                       const marketingTotal = marketingBaseTotal; // Для розходів: маркетинг без знижки
                       const taxes = taxesFromAPI + taxesExtraManual; // Податки з API + додаткові ручні
                       const otherExpensesTotal = miscExpensesFromAPI + deliveryFromAPI + consumablesFromAPI + stationeryFromAPI + salonCleaningFromAPI + productsForGuestsFromAPI + hairSalesCommissionFromAPI + acquiring + terminalFromAPI + utilitiesFromAPI + repairFromAPI;
                       
                       // Розраховуємо розходи БЕЗ Управління, Закуплено товару та Інвестицій (вони винесені в окрему групу)
-                      const expensesWithoutManagementAndInvestments = rent + marketingTotal + otherExpensesTotal + accounting + taxes + discountForAccountingTaxes;
+                      const expensesWithoutManagementAndInvestments = rent + marketingTotal + otherExpensesTotal + accounting + taxes;
                       
                       // Загальний розхід (БЕЗ Управління, Закуплено товару та Інвестицій)
                       const totalExpenses = salary + expensesWithoutManagementAndInvestments;
 
-                      // Суми для окремих підгруп: знижки лишаються в розходах, але не змішуються з бухгалтерією/податками.
+                      // Знижки вже вираховані з обороту (Altegio і Kresco рахують виручку після знижок) — у розходах їх немає.
                       const accountingTaxesGroupTotal = accounting + taxes;
-                      const discountVisitDetails = Array.isArray(discountDetails) ? discountDetails : [];
-                      const discountDetailsTotal = discountVisitDetails.reduce((sum, row) => sum + (Number(row.discount) || 0), 0);
-                      const undistributedDiscount = Math.round((discountForAccountingTaxes - discountDetailsTotal) * 100) / 100;
                       const salaryDetails = Array.isArray(salaryBreakdown) ? salaryBreakdown : [];
                       const rentDetails = Array.isArray(rentBreakdown) ? rentBreakdown : [];
 
@@ -1931,87 +2042,6 @@ export default async function FinanceReportPage({
                       </div>
                     </CollapsibleGroup>
 
-                    {/* Знижки */}
-                    <CollapsibleGroup
-                      title="Знижки"
-                      totalFormatted={formatMoney(discountForAccountingTaxes)}
-                      defaultCollapsed={true}
-                    >
-                      {discountForAccountingTaxes > 0 && (
-                        <div className="flex justify-between items-center bg-red-50 px-1 py-0.5 rounded">
-                          <span className="text-xs font-medium">Знижки</span>
-                          <span className="text-xs font-bold">
-                            {formatMoney(discountForAccountingTaxes)} грн.
-                          </span>
-                        </div>
-                      )}
-                      {discountVisitDetails.length > 0 && (
-                        <div className="rounded border border-red-100 bg-white px-1 py-1">
-                          <div className="mb-1 flex justify-between gap-2 text-[11px] text-gray-500">
-                            <span>Деталізація знижок по клієнтах і датах візитів</span>
-                            <span className="font-semibold text-gray-700">
-                              {discountVisitDetails.length} рядків · деталізовано {formatMoney(discountDetailsTotal)} з {formatMoney(discountForAccountingTaxes)} грн.
-                            </span>
-                          </div>
-                          <div className="space-y-0.5 pr-1">
-                            {discountVisitDetails.map((row, idx) => {
-                              const clientUrl = getAltegioClientUrl(row);
-                              const clientLabel = row.clientName || row.clientLastName;
-                              return (
-                                <div
-                                  key={`${row.visitId || row.recordId || idx}-${row.serviceTitle}-${row.discount}`}
-                                  className="grid grid-cols-[2rem_1.2fr_0.9fr_1.2fr_auto] items-start gap-2 rounded bg-red-50/60 px-1 py-0.5 text-[11px]"
-                                >
-                                  <span className="font-semibold text-gray-600">
-                                    {row.visitDate ? new Date(row.visitDate).getDate() : "-"}
-                                  </span>
-                                  {clientUrl ? (
-                                    <a
-                                      href={clientUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="font-medium text-blue-700 underline-offset-2 hover:underline"
-                                      title={`Відкрити клієнта в Altegio: ${clientLabel}`}
-                                    >
-                                      {clientLabel}
-                                    </a>
-                                  ) : (
-                                    <span className="font-medium text-gray-800">{clientLabel}</span>
-                                  )}
-                                  <span className="truncate text-gray-600" title={row.staffName || "без майстра"}>
-                                    {row.staffName || "без майстра"}
-                                  </span>
-                                  <span className="truncate text-gray-500" title={row.serviceTitle}>
-                                    {row.serviceTitle}
-                                  </span>
-                                  <span className="font-bold text-red-700">
-                                    {formatMoney(row.discount)} грн.
-                                  </span>
-                                </div>
-                              );
-                            })}
-                            {Math.abs(undistributedDiscount) >= 1 && (
-                              <div className="grid grid-cols-[2rem_1.2fr_0.9fr_1.2fr_auto] items-start gap-2 rounded bg-yellow-50 px-1 py-0.5 text-[11px]">
-                                <span className="font-semibold text-yellow-700">-</span>
-                                <span className="font-medium text-yellow-800">Нерозподілено</span>
-                                <span className="text-yellow-700">без майстра</span>
-                                <span className="text-yellow-700">
-                                  Z-звіт / товари / інші знижки без деталізації в records
-                                </span>
-                                <span className="font-bold text-yellow-800">
-                                  {formatMoney(undistributedDiscount)} грн.
-                                </span>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                      {discountForAccountingTaxes > 0 && discountVisitDetails.length === 0 && (
-                        <p className="rounded bg-yellow-50 px-1 py-0.5 text-[11px] text-yellow-700">
-                          Деталізація по візитах недоступна: сума знижок взята з агрегованого звіту Altegio.
-                        </p>
-                      )}
-                    </CollapsibleGroup>
                   </div>
                 );
               })()}
@@ -2074,7 +2104,7 @@ export default async function FinanceReportPage({
             const marketingTotal = marketingBaseTotal;
             const taxes = taxesFromAPI + taxesExtraManual;
             const otherExpensesTotal = miscExpensesFromAPI + deliveryFromAPI + consumablesFromAPI + stationeryFromAPI + salonCleaningFromAPI + productsForGuestsFromAPI + hairSalesCommissionFromAPI + acquiring + terminalFromAPI + utilitiesFromAPI + repairFromAPI;
-            const accountingTaxesTotal = accounting + taxes + discountAmount;
+            const accountingTaxesTotal = accounting + taxes; // знижки вже в обороті
             const expensesWithoutSalary = rent + marketingTotal + otherExpensesTotal + accountingTaxesTotal;
             const totalExpenses = salary + expensesWithoutSalary;
 
@@ -2122,6 +2152,11 @@ export default async function FinanceReportPage({
             
             // Розраховуємо в доларах (якщо курс встановлено)
             const profitUSD = exchangeRate > 0 ? profit / exchangeRate : 0;
+            // Консультації й нові клієнти: ручне значення перебиває, інакше — з розділу «Ліди»
+            const consultationsAuto = !(manualFields.consultations_count > 0) && leadsStats != null;
+            const consultationsShown = consultationsAuto ? leadsStats!.consultations : manualFields.consultations_count || 0;
+            const newClientsAuto = !(manualFields.new_paid_clients > 0) && leadsStats != null;
+            const newClientsShown = newClientsAuto ? leadsStats!.newClients : manualFields.new_paid_clients || 0;
             const ownerProfitUSD = exchangeRate > 0 ? ownerProfitLocal / exchangeRate : 0;
 
             return (
@@ -2136,7 +2171,16 @@ export default async function FinanceReportPage({
                       Курс долара
                     </span>
                     <div className="flex items-center gap-2">
-                      <p className="text-xs font-bold">{exchangeRate > 0 ? `${exchangeRate.toFixed(2)} грн./USD` : 'Не встановлено'}</p>
+                      <p className="text-xs font-bold">
+                        {exchangeRate > 0 ? `${exchangeRate.toFixed(2)} грн./USD` : 'Не встановлено'}
+                        {exchangeRateSource === "weighted" ? (
+                          <span className="ml-1 font-normal text-gray-600" title="Робочий курс кожного дня, зважений на виручку дня. Ручне значення перебиває.">
+                            (середньозважений)
+                          </span>
+                        ) : exchangeRateSource === "manual" ? (
+                          <span className="ml-1 font-normal text-gray-600">(вручну)</span>
+                        ) : null}
+                      </p>
                       <EditExchangeRateField
                         year={selectedYear}
                         month={selectedMonth}
@@ -2144,7 +2188,12 @@ export default async function FinanceReportPage({
                       />
                     </div>
                   </div>
-                  
+
+                  {/* Знижки: лише інформація — оборот уже після знижок */}
+                  {discountAmount > 0 && (
+                    <DiscountsGroup discountAmount={discountAmount} discountDetails={discountDetails} />
+                  )}
+
                   {/* Баланс складу */}
                   <div className="pt-1 border-t bg-blue-100 px-1 py-0.5 rounded">
                     <div className="flex justify-between items-center">
@@ -2232,15 +2281,24 @@ export default async function FinanceReportPage({
                     </div>
                   </div>
                   
-                  {/* Ручні поля */}
+                  {/* Ліди та клієнти: з розділу «Ліди», ручне поле перебиває */}
                   <div className="pt-1 border-t space-y-1">
-                    <h3 className="text-xs uppercase text-gray-500 font-semibold">Ручні поля</h3>
+                    <h3 className="text-xs uppercase text-gray-500 font-semibold">Ліди та клієнти</h3>
                     
+                    {/* Кількість лідів — з розділу «Ліди» (нові ліди місяця) */}
+                    <div className="flex justify-between items-center bg-gray-50 px-1 py-0.5 rounded">
+                      <span className="text-xs font-medium">Кількість лідів</span>
+                      <p className="text-xs font-bold">
+                        {leadsStats ? `${formatMoney(leadsStats.leads)} шт.` : "—"}
+                        {leadsStats ? <span className="ml-1 font-normal text-gray-500">(з Лідів)</span> : null}
+                      </p>
+                    </div>
+
                     {/* Кількість Консультацій */}
                     <div className="flex justify-between items-center bg-gray-50 px-1 py-0.5 rounded">
                       <span className="text-xs font-medium">Кількість Консультацій</span>
                       <div className="flex items-center gap-2">
-                        <p className="text-xs font-bold">{formatMoney(manualFields.consultations_count || 0)} шт.</p>
+                        <p className="text-xs font-bold">{formatMoney(consultationsShown)} шт.{consultationsAuto ? <span className="ml-1 font-normal text-gray-500">(з Лідів)</span> : null}</p>
                         <EditNumberField
                           year={selectedYear}
                           month={selectedMonth}
@@ -2256,7 +2314,7 @@ export default async function FinanceReportPage({
                     <div className="flex justify-between items-center bg-gray-50 px-1 py-0.5 rounded">
                       <span className="text-xs font-medium">Нових платних клієнтів</span>
                       <div className="flex items-center gap-2">
-                        <p className="text-xs font-bold">{formatMoney(manualFields.new_paid_clients || 0)} шт.</p>
+                        <p className="text-xs font-bold">{formatMoney(newClientsShown)} шт.{newClientsAuto ? <span className="ml-1 font-normal text-gray-500">(з Лідів)</span> : null}</p>
                         <EditNumberField
                           year={selectedYear}
                           month={selectedMonth}
@@ -2277,7 +2335,7 @@ export default async function FinanceReportPage({
                       const directManual = manualFields.direct || 0;
                       const direct = directFromAPI > 0 ? directFromAPI : directManual;
                       const marketingTotal = cmmFromAPI + targetFromAPI + advertisingFromAPI + direct;
-                      const newPaidClients = manualFields.new_paid_clients || 0;
+                      const newPaidClients = newClientsShown;
                       const costPerClient = newPaidClients > 0 ? marketingTotal / newPaidClients : 0;
                       
                       return (

@@ -8,7 +8,6 @@ import {
 } from "@/lib/altegio";
 import { getDepositsAttributedToMonth } from "@/lib/altegio/deposit-attribution";
 import { getEncashmentDeposits } from "@/lib/finance/encashment-deposits";
-import { fetchFinanceReportDiscountTotal } from "@/lib/finance/finance-report-discounts";
 import { sumFopOrekhovskaPayments } from "@/lib/finance/fop-orekhovska-payments";
 
 function formatDateISO(d: Date): string {
@@ -82,7 +81,7 @@ export async function getFinanceReportEncashmentTotalUah(
   ) as Record<(typeof manualFieldKeys)[number], number>;
 
   const summary = await fetchFinanceSummary({ date_from: from, date_to: to });
-  const [goods, expenses, discountAmount, depositsAttributed] = await Promise.all([
+  const [goods, expenses, depositsAttributed] = await Promise.all([
     fetchGoodsSalesSummary({
       date_from: from,
       date_to: to,
@@ -90,7 +89,6 @@ export async function getFinanceReportEncashmentTotalUah(
       incomeGoodsStatsExtras: summary.incomeGoodsStatsExtras,
     }),
     fetchExpensesSummary({ date_from: from, date_to: to }),
-    fetchFinanceReportDiscountTotal(year, month),
     getDepositsAttributedToMonth({ year, month }),
   ]);
 
@@ -173,7 +171,7 @@ export async function getFinanceReportEncashmentTotalUah(
     terminalFromAPI +
     utilitiesFromAPI +
     repairFromAPI;
-  const accountingTaxesTotal = accounting + taxes + discountAmount;
+  const accountingTaxesTotal = accounting + taxes; // знижки вже в обороті
   const totalExpenses = salary + rent + marketingTotal + otherExpensesTotal + accountingTaxesTotal;
 
   const profit = totalIncome - totalExpenses;
