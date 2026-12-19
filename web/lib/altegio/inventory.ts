@@ -4854,3 +4854,32 @@ export async function fetchGoodsSalesSummary(params: {
   };
 }
 
+
+/**
+ * Прийомка волосся за період: «Прихід товару» / закупівля Altegio (type_id 2 і 3) лише для товарів-волосся
+ * (isHair у картці складу Kresco). Прийомки волосся проводяться в Altegio, у складі Kresco їх немає.
+ * Один запит до БД (картки волосся) + сторінки GET /storages/transactions.
+ */
+export async function fetchHairReceiptsUah(params: { date_from: string; date_to: string }): Promise<number> {
+  const companyId = resolveCompanyId();
+  const [tx, hairProducts] = await Promise.all([
+    fetchAllStorageTransactions({ companyId, date_from: params.date_from, date_to: params.date_to }),
+    (async () => {
+      const { prisma } = await import("@/lib/prisma");
+      return prisma.warehouseProduct.findMany({
+        where: { isHair: true, altegioGoodId: { not: null } },
+        select: { altegioGoodId: true },
+      });
+    })(),
+  ]);
+  const hairGoodIds = new Set(hairProducts.map((p) => p.altegioGoodId));
+  const receipts = tx.filter((t) => {
+    const typeId = Number(t?.type_id);
+    if (typeId !== 2 && typeId !== 3) return false;
+    const goodId = Number(t?.good?.id ?? t?.good_id) || 0;
+    return hairGoodIds.has(goodId);
+  });
+  const total = sumStorageTransactionsCostUah(receipts);
+  console.log(`[altegio/inventory] Прийомка волосся ${params.date_from}…${params.date_to}: ${receipts.length} рядків, ${total} грн`);
+  return total;
+}

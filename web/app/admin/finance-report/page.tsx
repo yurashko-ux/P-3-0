@@ -15,6 +15,7 @@ import {
 } from "@/lib/altegio/deposit-attribution";
 import { getEncashmentDeposits, type EncashmentDepositLine } from "@/lib/finance/encashment-deposits";
 import { revenueWeightedUsdWorkingRate } from "@/lib/fx/monthly-rate";
+import { fetchHairReceiptsUah } from "@/lib/altegio/inventory";
 import { getLeadsMonthStats, type LeadsMonthStats } from "@/lib/finance/leads-month-stats";
 import { withFinanceReportArchive } from "@/lib/finance/report-archive";
 import {
@@ -484,6 +485,7 @@ async function getSummaryForMonth(
   exchangeRate: number; // Курс долара
   exchangeRateSource: "manual" | "weighted" | "none"; // ручне поле або робочий курс, зважений на виручку днів
   leadsStats: LeadsMonthStats | null; // Ліди / консультації / нові клієнти з розділу «Ліди»
+  hairReceiptsUah: number | null; // Прийомка волосся за місяць (Altegio, лише товари-волосся)
   warehouseBalance: number; // Баланс складу на останній день місяця
   previousMonthWarehouseBalance: number; // Баланс складу попереднього місяця для звірки руху
   warehouseBalanceDiff: number; // Різниця балансу складу між поточним та попереднім місяцем
@@ -747,11 +749,17 @@ async function getSummaryForMonth(
                        expenses?.byCategory["Инвестиции в салон"] || 
                        expenses?.byCategory["Інвестиції"] ||
                        0;
-    const [discountAmount, discountDetails, depositsAttributed, leadsStats] = await Promise.all([
+    const [discountAmount, discountDetails, depositsAttributed, leadsStats, hairReceiptsUah] = await Promise.all([
       withFinanceReportArchive(year, month, "discountTotal", () => fetchFinanceReportDiscountTotal(year, month)),
       withFinanceReportArchive(year, month, "discountDetails", () => fetchFinanceReportDiscountDetails(year, month)),
       withFinanceReportArchive(year, month, "deposits", () => getDepositsAttributedToMonth({ year, month })),
       getLeadsMonthStats(year, month),
+      withFinanceReportArchive(year, month, "hairReceipts", () =>
+        fetchHairReceiptsUah({ date_from: from, date_to: to }),
+      ).catch((err) => {
+        console.warn("[finance-report] Не пораховано прийомку волосся:", err);
+        return null;
+      }),
     ]);
     const deposits = depositsAttributed.total;
     const depositDetails = depositsAttributed.items;
@@ -935,6 +943,7 @@ async function getSummaryForMonth(
       exchangeRate,
       exchangeRateSource,
       leadsStats,
+      hairReceiptsUah,
       warehouseBalance,
       previousMonthWarehouseBalance: previousMonthBalance,
       warehouseBalanceDiff,
@@ -979,6 +988,7 @@ async function getSummaryForMonth(
       exchangeRate: 0,
       exchangeRateSource: "none" as const,
       leadsStats: null,
+      hairReceiptsUah: null,
       warehouseBalance: 0,
       previousMonthWarehouseBalance: 0,
       warehouseBalanceDiff: 0,
@@ -1088,6 +1098,7 @@ export default async function FinanceReportPage({
     exchangeRate,
     exchangeRateSource,
     leadsStats,
+    hairReceiptsUah,
     warehouseBalance,
     warehouseBalanceDiff,
     warehouseBalanceSource,
@@ -1560,6 +1571,23 @@ export default async function FinanceReportPage({
                             <p className="text-xs font-bold">{formatMoney(hairCostForPurchaseDisplay)} грн.</p>
                           )}
                         </div>
+                      </div>
+                      {/* Звідки береться сума: продано, закуплено, зміна складу волосся */}
+                      <div className="mt-1 space-y-0.5 text-[11px] text-gray-600">
+                        {[
+                          { label: "Продано волосся за собівартістю", uah: hairGoodsCostDashboard, signed: false },
+                          { label: "Волосся закуплено (прийомка)", uah: hairReceiptsUah, signed: false },
+                          { label: "Зміна складу волосся", uah: hairStockDiff, signed: true },
+                        ].map((row) => (
+                          <div key={row.label} className="flex justify-between">
+                            <span>{row.label}</span>
+                            <span>
+                              {row.uah == null
+                                ? "—"
+                                : `${row.signed && row.uah > 0 ? "+" : ""}${exchangeRate > 0 ? `$${formatMoney(row.uah / exchangeRate)} · ` : ""}${formatMoney(row.uah)} грн.`}
+                            </span>
+                          </div>
+                        ))}
                       </div>
                     </div>
 
