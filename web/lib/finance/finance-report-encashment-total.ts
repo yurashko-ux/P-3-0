@@ -103,7 +103,14 @@ export async function getFinanceReportEncashmentTotalUah(
     expenses?.byCategory["Инвестиции в салон"] ||
     expenses?.byCategory["Інвестиції"] ||
     0;
-  const deposits = (await getEncashmentDeposits({ year, month, attributed: depositsAttributed })).amount;
+  const deposits = (
+    await getEncashmentDeposits({
+      year,
+      month,
+      attributed: depositsAttributed,
+      loadAttributed: (y, m) => getDepositsAttributedToMonth({ year: y, month: m }),
+    })
+  ).amount;
   const management = expenses?.byCategory["Управління"] || expenses?.byCategory["Управление"] || 0;
 
   const services = summary?.totals.services || 0;

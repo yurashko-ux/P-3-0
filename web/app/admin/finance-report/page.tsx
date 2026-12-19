@@ -13,7 +13,7 @@ import {
   getDepositsAttributedToMonth,
   type DepositAttributedItem,
 } from "@/lib/altegio/deposit-attribution";
-import { getEncashmentDeposits } from "@/lib/finance/encashment-deposits";
+import { getEncashmentDeposits, type EncashmentDepositLine } from "@/lib/finance/encashment-deposits";
 import { revenueWeightedUsdWorkingRate } from "@/lib/fx/monthly-rate";
 import { getLeadsMonthStats, type LeadsMonthStats } from "@/lib/finance/leads-month-stats";
 import { withFinanceReportArchive } from "@/lib/finance/report-archive";
@@ -514,7 +514,7 @@ async function getSummaryForMonth(
     returns: number; // Повернення
     deposits: number; // Завдатки в інкасації (getEncashmentDeposits)
   };
-  encashmentDepositsLabel: string; // Рядок розшифровки інкасації для завдатків
+  encashmentDepositLines: EncashmentDepositLine[]; // Рядки розшифровки інкасації для завдатків
   reportSignature: FinanceReportSignature | null;
   reportAuditChanges: FinanceReportAuditChange[];
   encashmentConfirmationSummary: EncashmentConfirmationSummary;
@@ -755,7 +755,13 @@ async function getSummaryForMonth(
     ]);
     const deposits = depositsAttributed.total;
     const depositDetails = depositsAttributed.items;
-    const encashmentDeposits = await getEncashmentDeposits({ year, month, attributed: depositsAttributed });
+    const encashmentDeposits = await getEncashmentDeposits({
+      year,
+      month,
+      attributed: depositsAttributed,
+      loadAttributed: (y, m) =>
+        withFinanceReportArchive(y, m, "deposits", () => getDepositsAttributedToMonth({ year: y, month: m })),
+    });
     const management = expenses?.byCategory["Управління"] || expenses?.byCategory["Управление"] || 0;
     
     // Розраховуємо прибуток та чистий прибуток власника
@@ -957,7 +963,7 @@ async function getSummaryForMonth(
         returns,
         deposits: encashmentDeposits.amount,
       },
-      encashmentDepositsLabel: encashmentDeposits.label,
+      encashmentDepositLines: encashmentDeposits.lines,
       reportSignature,
       reportAuditChanges,
       encashmentConfirmationSummary,
@@ -1006,7 +1012,7 @@ async function getSummaryForMonth(
         returns: 0,
         deposits: 0,
       },
-      encashmentDepositsLabel: "Завдатки",
+      encashmentDepositLines: [],
       reportSignature: null,
       reportAuditChanges: [],
       encashmentConfirmationSummary: await getEncashmentConfirmationSummary(year, month).catch(() => ({
@@ -1098,7 +1104,7 @@ export default async function FinanceReportPage({
     fopOrekhovskaPayments,
     ownerProfit,
     encashmentComponents,
-    encashmentDepositsLabel,
+    encashmentDepositLines,
     deposits,
     depositDetails,
     encashmentConfirmationSummary,
@@ -1594,12 +1600,11 @@ export default async function FinanceReportPage({
                             </>
                           ) : null}
                           <p>- Повернення {formatMoney(returnsLocal)} грн.</p>
-                          {encashmentComponents.deposits !== 0 || encashmentDepositsLabel !== "Завдатки клієнтів, які не прийшли" ? (
-                            <p>
-                              {encashmentComponents.deposits < 0 ? "-" : "+"} {encashmentDepositsLabel}{" "}
-                              {formatMoney(Math.abs(encashmentComponents.deposits))} грн.
+                          {encashmentDepositLines.map((line) => (
+                            <p key={line.label}>
+                              {line.amount < 0 ? "-" : "+"} {line.label} {formatMoney(Math.abs(line.amount))} грн.
                             </p>
-                          ) : null}
+                          ))}
                         </div>
                       </CollapsibleSection>
                     </div>
