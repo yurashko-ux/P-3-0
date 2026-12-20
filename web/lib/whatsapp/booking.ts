@@ -369,6 +369,8 @@ export async function handleBookingMessage(
 
   if (msg.imageId) {
     const { first } = await io.addPhoto(msg.imageId);
+    // Частина альбому: фото приходять окремими вебхуками з різницею в секунди
+    const albumPart = Date.now() - Date.parse(state.updatedAt) < 10_000;
     await io.saveState({ ...state, updatedAt: new Date().toISOString() });
     // На альбом з кількох фото відповідаємо один раз — на найперше; фото до вибору послуги просто зберігаємо
     if (state.step === "photo" && first) {
@@ -376,11 +378,20 @@ export async function handleBookingMessage(
         { id: BUTTON_PICK_TIME, title: "Pick a time" },
         { id: BUTTON_ADMIN, title: "Admin" },
       ]);
+    } else if (state.step !== "photo" && state.step !== "service" && !albumPart) {
+      // Фото після «Skip photo» (на кроці дня, часу чи підтвердження): дякуємо і повторюємо поточний крок, щоб клієнт не чекав мовчки
+      console.log("[whatsapp/booking] Фото після кроку фото — повторюємо поточний крок", { waId, step: state.step });
+      await io.sendText("Thank you for the photo! 📸 Дякуємо за фото!");
+      if (state.step === "day") await askDay(io, state);
+      else if (state.step === "time") await askTime(io, state);
+      else await askConfirm(io, state);
     }
     return null;
   }
 
   if (msg.buttonId === BUTTON_TAKE_PHOTO) {
+    // «Take photo now» зі старого повідомлення після «Skip photo» — повертаємо крок фото
+    if (state.service && state.step !== "photo") await io.saveState({ ...state, step: "photo", updatedAt: new Date().toISOString() });
     await io.sendButtons(
       "Tap 📷 (camera) right next to the message field below, take a photo of your hair from the back and send it here.\n" +
         "On a computer: tap 📎 / + and choose a photo.\n" +
