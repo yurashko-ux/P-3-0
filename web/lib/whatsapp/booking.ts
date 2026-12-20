@@ -453,8 +453,10 @@ export async function handleBookingMessage(
     await io.sendText(
       `Thank you! Your request #${request.id} is sent ✨\n\n` +
         `💇 ${request.service}\n🗓 ${formatDay(request.day)}, ${request.time}\n\n` +
-        "An administrator will confirm the time and price here shortly.\n" +
-        "Дякуємо! Адміністратор підтвердить час і ціну тут найближчим часом.",
+        "An administrator will confirm the time and price here shortly. " +
+        "Sometimes we reply from our salon WhatsApp +380 93 000 7800 — that's us too 🙂\n" +
+        "To start a new request, type “menu”.\n\n" +
+        "Дякуємо! Адміністратор підтвердить час і ціну найближчим часом.",
     );
     return request;
   }

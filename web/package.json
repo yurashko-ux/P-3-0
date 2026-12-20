@@ -20,6 +20,7 @@
     "sync-paid-dates:prod": "node ./scripts/sync-paid-service-dates-prod.mjs"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
     "@prisma/client": "^5.22.0",
     "@tanstack/react-virtual": "^3.13.23",
     "@vercel/functions": "^3.10.1",

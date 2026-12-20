@@ -23,6 +23,7 @@ import {
   type BookingIO,
 } from "@/lib/whatsapp/booking";
 import { notifyAdminsAboutBooking, notifyAdminsAboutCall } from "@/lib/whatsapp/booking-telegram";
+import { forwardClientMessage, loadHandoff, notifyRelayFailure, saveHandoff } from "@/lib/whatsapp/telegram-relay";
 import { parseQrRef, recordQrWhatsApp } from "@/lib/lead-sources-offline";
 
 export const dynamic = "force-dynamic";
@@ -153,6 +154,8 @@ async function handleChange(value: ChangeValue) {
       status: status.status ?? null,
       error,
     });
+    // Не доставлено повідомлення, яке адмін надіслав з Telegram, — кажемо адміну
+    if (status.status === "failed" && status.id) await notifyRelayFailure(status.id, status.recipient_id ?? null, error);
   }
 
   for (const message of value.messages ?? []) {
@@ -210,8 +213,30 @@ function incomingText(message: IncomingMessage): string {
   }
 }
 
-/** Відповідь клієнту: сценарій заявки на запис (стан у KV, сповіщення адмінам у Telegram). */
+/** Слова, якими клієнт посеред живої розмови повертається до меню бота. */
+const MENU_RE = /^(menu|start|book|меню|старт|записатися)[.!]?$/i;
+const BOOK_PHRASE_RE = /\bi'?d like to book\b/i;
+
+/** Відповідь клієнту: жива розмова з адміном (пересилання в Telegram) або сценарій заявки на запис. */
 async function reply(to: string, name: string | null, message: IncomingMessage) {
+  const handoff = await loadHandoff(to);
+  if (handoff) {
+    const text = message.type === "text" ? (message.text?.body ?? "").trim() : "";
+    const backToBot = message.type === "interactive" || MENU_RE.test(text) || BOOK_PHRASE_RE.test(text);
+    if (!backToBot) {
+      console.log("[whatsapp/webhook] Жива розмова — пересилаємо адмінам у Telegram", { from: to, type: message.type });
+      await forwardClientMessage(handoff, {
+        type: message.type,
+        text: incomingText(message),
+        imageId: message.type === "image" ? message.image?.id ?? null : null,
+        caption: message.image?.caption ?? null,
+      });
+      return;
+    }
+    console.log("[whatsapp/webhook] Клієнт повернувся до бота — завершуємо живу розмову", { from: to });
+    await saveHandoff(to, null);
+  }
+
   const io: BookingIO = {
     sendText: (body) => sendWhatsAppText(to, body),
     sendButtons: (body, buttons) => sendWhatsAppButtons(to, body, buttons),

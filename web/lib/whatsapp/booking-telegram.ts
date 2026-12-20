@@ -1,32 +1,22 @@
 // Сповіщення адмінів у Telegram про заявки з WhatsApp-бота (адміни — у Telegram, клієнти — у WhatsApp).
-// Адресати: WHATSAPP_BOOKING_CHAT_IDS (через кому) або TELEGRAM_ADMIN_CHAT_IDS; бот — TELEGRAM_BOT_TOKEN.
+// Бот і адресати — lib/whatsapp/telegram-relay.ts (окремий бот WHATSAPP_TG_BOT_TOKEN дає відповідати клієнту Reply-єм).
 
-import { TELEGRAM_ENV } from "@/lib/telegram/env";
 import { downloadWhatsAppMedia } from "@/lib/whatsapp/cloud";
 import { formatDay, logBookingRequest, type BookingRequest, type BookingState } from "@/lib/whatsapp/booking";
 import { offlineSourceForWaId } from "@/lib/lead-sources-offline";
+import {
+  escapeHtml,
+  journalUrl,
+  logTelegram,
+  messageIds,
+  relayBot,
+  rememberTgMessages,
+  startHandoff,
+  tg,
+  waChatUrl,
+} from "@/lib/whatsapp/telegram-relay";
 
-const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-function target(): { token: string; chatIds: number[] } {
-  const fromEnv = (process.env.WHATSAPP_BOOKING_CHAT_IDS || "")
-    .split(",")
-    .map((s) => Number(s.trim()))
-    .filter((n) => Number.isFinite(n) && n !== 0);
-  return { token: TELEGRAM_ENV.BOT_TOKEN, chatIds: fromEnv.length ? fromEnv : TELEGRAM_ENV.ADMIN_CHAT_IDS };
-}
-
-async function tg(token: string, method: string, body: FormData | Record<string, unknown>) {
-  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: "POST",
-    ...(body instanceof FormData
-      ? { body }
-      : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(20_000),
-  });
-  const json = (await res.json().catch(() => ({}))) as { ok?: boolean; description?: string };
-  if (!json.ok) throw new Error(`Telegram ${method}: ${json.description || res.status}`);
-}
+type UrlButton = { text: string; url: string };
 
 const clientLine = (waId: string, name: string | null) =>
   `👤 ${name ? `<b>${escapeHtml(name)}</b> · ` : ""}+${escapeHtml(waId)}`;
@@ -44,8 +34,14 @@ async function sourceLine(waId: string): Promise<string> {
 }
 
 /** Текст і фото — кожному адміну; результат (кому дійшло) — у журнал заявок у KV. */
-async function sendToAdmins(text: string, photos: Array<{ data: ArrayBuffer; mime: string }>, caption: string) {
-  const { token, chatIds } = target();
+async function sendToAdmins(
+  waId: string,
+  text: string,
+  photos: Array<{ data: ArrayBuffer; mime: string }>,
+  caption: string,
+  buttons: UrlButton[] = [],
+) {
+  const { token, chatIds } = relayBot();
   const delivered: number[] = [];
   const errors: string[] = [];
   if (!token || !chatIds.length) {
@@ -54,13 +50,21 @@ async function sendToAdmins(text: string, photos: Array<{ data: ArrayBuffer; mim
   }
   for (const chatId of chatIds) {
     try {
-      await tg(token, "sendMessage", { chat_id: chatId, text, parse_mode: "HTML", disable_web_page_preview: true });
+      const ids = messageIds(
+        await tg(token, "sendMessage", {
+          chat_id: chatId,
+          text,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+          ...(buttons.length ? { reply_markup: { inline_keyboard: buttons.map((b) => [b]) } } : {}),
+        }),
+      );
       if (photos.length === 1) {
         const fd = new FormData();
         fd.append("chat_id", String(chatId));
         fd.append("caption", caption);
         fd.append("photo", new Blob([photos[0].data], { type: photos[0].mime }), "photo.jpg");
-        await tg(token, "sendPhoto", fd);
+        ids.push(...messageIds(await tg(token, "sendPhoto", fd)));
       } else if (photos.length > 1) {
         const fd = new FormData();
         fd.append("chat_id", String(chatId));
@@ -69,8 +73,11 @@ async function sendToAdmins(text: string, photos: Array<{ data: ArrayBuffer; mim
           JSON.stringify(photos.map((_, i) => ({ type: "photo", media: `attach://p${i}`, ...(i === 0 ? { caption } : {}) }))),
         );
         photos.forEach((p, i) => fd.append(`p${i}`, new Blob([p.data], { type: p.mime }), `photo${i}.jpg`));
-        await tg(token, "sendMediaGroup", fd);
+        ids.push(...messageIds(await tg(token, "sendMediaGroup", fd)));
       }
+      // Reply на будь-яке з цих повідомлень (текст заявки чи фото) — відповідь цьому клієнту
+      await rememberTgMessages(chatId, ids, waId);
+      await logTelegram({ kind: "request", chatId, waId, text: text.slice(0, 500) });
       delivered.push(chatId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -96,12 +103,22 @@ export async function notifyAdminsAboutBooking(request: BookingRequest): Promise
       ? `📷 Фото: ${photos.length}${photos.length < request.photos.length ? ` (не вдалося завантажити: ${request.photos.length - photos.length})` : ""}`
       : `📷 Фото: клієнт пропустив — попросіть фото в чаті перед підтвердженням`,
     ``,
-    `Клієнт пише з WhatsApp — відповідати англійською, якщо писав англійською.`,
-    `⚠️ Це заявка, а не запис: підтвердіть час клієнту і внесіть запис у журнал.`,
+    `⚠️ Це заявка, а не запис: перевірте графік у журналі, підтвердіть час клієнту і внесіть запис.`,
+    relayBot().replies
+      ? `↩️ Відповісти з Telegram: Reply на це повідомлення — клієнт отримає текст з номера бота.`
+      : `Відповідати клієнту в WhatsApp англійською.`,
   ]
     .filter((line, i) => !(i === 2 && line === ""))
     .join("\n");
-  const result = await sendToAdmins(text, photos, `Фото до заявки #${request.id}`);
+  const greeting =
+    `Hi${request.name ? ` ${request.name.split(" ")[0]}` : ""}! This is Home of Beauty 💇‍♀️ ` +
+    `About your ${request.service} request for ${formatDay(request.day)}, ${request.time} — `;
+  const buttons: UrlButton[] = [
+    { text: `📅 Журнал на ${request.day.slice(8, 10)}.${request.day.slice(5, 7)}`, url: journalUrl(request.day) },
+    { text: "✍️ Написати з WhatsApp салону", url: waChatUrl(request.waId, greeting) },
+  ];
+  await startHandoff(request.waId, request.name, request.id);
+  const result = await sendToAdmins(request.waId, text, photos, `Фото до заявки #${request.id}`, buttons);
   console.log("[whatsapp/booking] Заявку надіслано адмінам", { id: request.id, ...result });
   await logBookingRequest({ kind: "request", ...request, telegram: result });
 }
@@ -113,9 +130,14 @@ export async function notifyAdminsAboutCall(waId: string, name: string | null, s
     await sourceLine(waId),
     state?.service ? `💇 Цікавиться: ${escapeHtml(state.service)}` : "",
     state?.day ? `🗓 Обирав: ${escapeHtml(formatDay(state.day))}${state.time ? `, ${state.time}` : ""}` : "",
+    relayBot().replies ? `\n↩️ Відповісти з Telegram: Reply на це повідомлення.` : "",
   ]
     .filter(Boolean)
     .join("\n");
-  const result = await sendToAdmins(text, [], "");
+  await startHandoff(waId, name, null);
+  const result = await sendToAdmins(waId, text, [], "", [
+    ...(state?.day ? [{ text: `📅 Журнал на ${state.day.slice(8, 10)}.${state.day.slice(5, 7)}`, url: journalUrl(state.day) }] : []),
+    { text: "✍️ Написати з WhatsApp салону", url: waChatUrl(waId) },
+  ]);
   await logBookingRequest({ kind: "admin-call", waId, name, telegram: result });
 }
