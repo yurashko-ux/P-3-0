@@ -1085,7 +1085,7 @@ export function JournalAppointmentForm({
         {/* Ліва вужча · центр · права трохи ширша (ПІБ + visits в один рядок) */}
         <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden p-3 pb-4 grid grid-cols-1 lg:grid-cols-12 gap-3">
           {/* Ліва: команда + логістика */}
-          <div className="space-y-2 lg:col-span-3 lg:overflow-y-auto min-h-0 order-3 lg:order-none">
+          <div className="space-y-2 lg:col-span-3 lg:overflow-y-auto lg:min-h-0 order-3 lg:order-none">
             <div className="bg-white rounded-xl border p-3 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-gray-700">Команда запису</span>
@@ -1245,7 +1245,7 @@ export function JournalAppointmentForm({
           </div>
 
           {/* Центр: статус + обрані + каталог */}
-          <div className="lg:col-span-5 flex flex-col min-h-0 gap-2 lg:overflow-hidden order-2 lg:order-none">
+          <div className="lg:col-span-5 flex flex-col lg:min-h-0 gap-2 lg:overflow-hidden order-2 lg:order-none">
             <div className="flex flex-wrap sm:flex-nowrap gap-1.5 sm:overflow-x-auto pb-0.5 shrink-0">
               {JOURNAL_ATTENDANCE_OPTIONS.map((opt) => {
                 const active = attendance === opt.value;
@@ -1273,7 +1273,7 @@ export function JournalAppointmentForm({
               })}
             </div>
 
-            <div className="bg-white rounded-xl border p-3 space-y-2 shrink-0 max-h-[40%] overflow-y-auto">
+            <div className="bg-white rounded-xl border p-3 space-y-2 shrink-0 lg:max-h-[40%] lg:overflow-y-auto">
               <div className="text-xs font-semibold">
                 Обрані{" "}
                 {primaryMaster ? (
@@ -1544,8 +1544,9 @@ export function JournalAppointmentForm({
               )}
             </div>
 
-            <div className="bg-white rounded-xl border p-3 space-y-2 flex-1 min-h-0 flex flex-col">
-              <div className="hidden lg:flex gap-1 p-1 rounded-xl bg-gray-100 shrink-0">
+            {/* На телефоні каталог не стискаємо (інакше його перекриває «Команда запису») і показуємо вкладки «Послуги / Товари» */}
+            <div className="bg-white rounded-xl border p-3 space-y-2 flex-1 min-h-[70vh] lg:min-h-0 flex flex-col">
+              <div className="flex gap-1 p-1 rounded-xl bg-gray-100 shrink-0">
                 <button
                   type="button"
                   className={`flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-medium transition-colors ${
@@ -1565,7 +1566,7 @@ export function JournalAppointmentForm({
                 </button>
                 <button
                   type="button"
-                  className={`hidden lg:inline-flex flex-1 items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-medium transition-colors ${
+                  className={`inline-flex flex-1 items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-medium transition-colors ${
                     catalogTab === "products" ? "bg-white shadow-sm text-gray-900" : "text-gray-500"
                   }`}
                   onClick={() => setCatalogTab("products")}
@@ -1720,7 +1721,7 @@ export function JournalAppointmentForm({
           </div>
 
           {/* Права: клієнт */}
-          <div className="space-y-2 lg:col-span-4 lg:overflow-y-auto min-h-0 order-1 lg:order-none">
+          <div className="space-y-2 lg:col-span-4 lg:overflow-y-auto lg:min-h-0 order-1 lg:order-none">
             <div className="bg-white rounded-xl border p-3 space-y-2">
               <div className="text-xs font-semibold text-gray-700">Клієнт</div>
               {directClientId ? (
