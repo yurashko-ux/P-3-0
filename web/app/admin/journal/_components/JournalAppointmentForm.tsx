@@ -606,6 +606,8 @@ export function JournalAppointmentForm({
     const map = new Map<string, typeof productHits>();
     for (const p of productHits) {
       const cat = p.category || "Інше";
+      // «Матеріали» — витратні матеріали салону, клієнтам не продаються: у записі не показуємо
+      if (/^\s*матеріали\s*$/i.test(cat)) continue;
       const list = map.get(cat) || [];
       list.push(p);
       map.set(cat, list);
