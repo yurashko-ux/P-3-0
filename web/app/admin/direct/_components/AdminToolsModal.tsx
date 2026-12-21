@@ -601,6 +601,85 @@ export function AdminToolsModal({
     }
   };
 
+  /** Звірка з Altegio (API) для клієнтів інциденту 21.12: автоланцюг батчів (кнопки №110 / №111). */
+  const handleAltegioApiReconcileAllBatches = async (
+    baseEndpoint: string,
+    method: "GET" | "POST",
+    confirmMessage?: string
+  ) => {
+    if (confirmMessage && !confirm(confirmMessage)) return;
+    setIsSubmitting(true);
+    const rows: any[] = [];
+    let offset: number | null = 0;
+    let total = 0;
+    let lastError: string | null = null;
+    let batches = 0;
+    try {
+      while (offset !== null && batches < 20) {
+        const sep = baseEndpoint.includes("?") ? "&" : "?";
+        const url = urlWithToken(`${baseEndpoint}${sep}offset=${offset}`);
+        const res = await adminToolsFetch(url, { method }, resolveAdminAuthToken());
+        const data = await parseJsonOrText(res);
+        if (!data.ok) {
+          lastError = formatApiError(data, res);
+          break;
+        }
+        batches += 1;
+        total = Number(data.total ?? total);
+        rows.push(...(Array.isArray(data.rows) ? data.rows : []));
+        if (Number(data.processed ?? 0) === 0) {
+          lastError = "Батч не обробив жодного клієнта — перевірте логи";
+          break;
+        }
+        offset = typeof data.nextOffset === "number" ? data.nextOffset : null;
+      }
+      const apply = method === "POST";
+      const withChanges = rows.filter((r) => r.changes && Object.keys(r.changes).length > 0);
+      const datesDiffer = rows.filter(
+        (r) =>
+          r.dates &&
+          ((r.dates.consultation?.to && r.dates.consultation.from !== r.dates.consultation.to) ||
+            (r.dates.paid?.to && r.dates.paid.from !== r.dates.paid.to))
+      );
+      const skipped = rows.filter((r) => r.skipped);
+      const errors = rows.filter((r) => r.error);
+      const fmt = (d: any) => `${d.from ?? "—"} → ${d.to ?? "—"}`;
+      const lines = rows
+        .filter((r) => (r.changes && Object.keys(r.changes).length > 0) || datesDiffer.includes(r) || r.error)
+        .map((r) => {
+          const parts: string[] = [];
+          if (r.changes?.state) parts.push(`стан: ${fmt(r.changes.state)}`);
+          if (r.changes?.serviceMasterName) parts.push(`майстер: ${fmt(r.changes.serviceMasterName)}`);
+          if (r.changes?.consultationMasterName) parts.push(`майстер конс.: ${fmt(r.changes.consultationMasterName)}`);
+          if (r.dates?.consultation?.to && r.dates.consultation.from !== r.dates.consultation.to)
+            parts.push(`дата конс.: ${fmt(r.dates.consultation)}`);
+          if (r.dates?.paid?.to && r.dates.paid.from !== r.dates.paid.to) parts.push(`дата запису: ${fmt(r.dates.paid)}`);
+          if (r.error) parts.push(`помилка: ${r.error}`);
+          const card = r.cardRecord ? ` [картка: ${r.cardRecord.day}, ${r.cardRecord.type === "consultation" ? "конс." : "запис"}, ${r.cardRecord.attendance}]` : "";
+          return `• ${r.name || r.id} (Altegio ${r.altegioClientId ?? "—"})${card}\n    ${parts.join("; ")}`;
+        });
+      const head = apply
+        ? `✍️ Застосовано звірку з Altegio (API)`
+        : `🔎 Сухий прогін звірки з Altegio (API) — нічого не записано`;
+      showCopyableAlert(
+        `${lastError ? `⚠️ Зупинено: ${lastError}\n\n` : ""}${head}\n\n` +
+          `Клієнтів у списку: ${total}, оброблено: ${rows.length}\n` +
+          `Стан/майстер ${apply ? "виправлено" : "відрізняються"}: ${withChanges.length}\n` +
+          `Дати відрізняються від Altegio: ${datesDiffer.length}${apply ? " (виправляє self-heal)" : " (виправить №111)"}\n` +
+          `Пропущено: ${skipped.length}, помилок: ${errors.length}\n\n` +
+          (lines.length ? lines.join("\n") : "Розбіжностей немає") +
+          (skipped.length
+            ? `\n\nПропущені:\n${skipped.map((r) => `• ${r.name || r.id}: ${r.skipped}`).join("\n")}`
+            : "")
+      );
+      if (apply) await loadData();
+    } catch (err) {
+      showCopyableAlert(`Помилка: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   /** Очистка технічних IG: автоланцюг батчів. */
   const handleCleanupTechnicalInstagramAllBatches = async (
     baseEndpoint: string,
@@ -771,7 +850,7 @@ export function AdminToolsModal({
     }
   };
 
-  // Кількість кнопок: 109. При додаванні нової кнопки завжди додавати її в кінець відповідної категорії та оновлювати цю кількість у коментарі.
+  // Кількість кнопок: 111. При додаванні нової кнопки завжди додавати її в кінець відповідної категорії та оновлювати цю кількість у коментарі.
   const tools = [
     {
       category: "Тести",
@@ -2614,6 +2693,26 @@ export function AdminToolsModal({
         },
       ],
     },
+    {
+      category: "Звірка з Altegio (API)",
+      items: [
+        {
+          icon: "🔎",
+          label: "Звірити з Altegio (API): клієнти після збою 21.12 — сухий прогін",
+          endpoint: "/api/admin/direct/reconcile-from-altegio-api",
+          method: "GET" as const,
+          isAltegioApiReconcile: true,
+        },
+        {
+          icon: "✍️",
+          label: "Застосувати звірку з Altegio (API) для клієнтів після збою 21.12 (спершу №110)",
+          endpoint: "/api/admin/direct/reconcile-from-altegio-api",
+          method: "POST" as const,
+          isAltegioApiReconcile: true,
+          confirm: "Кнопка №111. Записати в картки стан, майстрів і дати з Altegio (API)? Спершу перегляньте сухий прогін у кнопці №110.",
+        },
+      ],
+    },
   ];
 
   return (
@@ -3071,6 +3170,8 @@ export function AdminToolsModal({
                           { client_id: input.trim() }
                         );
                       }
+                    } else if ((item as { isAltegioApiReconcile?: boolean }).isAltegioApiReconcile) {
+                      handleAltegioApiReconcileAllBatches(item.endpoint, item.method, item.confirm);
                     } else if ((item as { isVisitHistoryBulkAll?: boolean }).isVisitHistoryBulkAll) {
                       handleVisitHistorySyncAllBatches(item.endpoint, item.confirm);
                     } else if ((item as { isBackfillInstagramBulkAll?: boolean }).isBackfillInstagramBulkAll) {
