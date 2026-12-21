@@ -7,9 +7,11 @@
 //
 // Правила (з .cursorrules / «Стани Direct»):
 // - Картка показує найближчий майбутній запис; якщо його немає — останній минулий.
-// - Стан: консультація → consultation-booked / consultation (прийшла) / consultation-no-show;
-//   платний запис → determineStateFromServices (hair-extension / other-services).
-// - Майстер — із того самого запису. Адміністратор (Вікторія Колачник) на консультації — норма.
+// - Стан звіряємо лише для клієнтів, яким його змінив збій (INCIDENT_PREVIOUS_STATE):
+//   консультація → consultation-booked / consultation (прийшла) / consultation-no-show;
+//   платний запис → determineStateFromServices; записів в Altegio немає → стан до збою.
+// - Майстер послуги — з платного запису; майстер консультації — з консультації
+//   (адміністратор Вікторія Колачник на консультації — норма).
 // - Ручні/життєві стани (inactive, binotel-lead, restored, all-good, too-expensive) не чіпаємо.
 //
 // Запити до БД на батч: 1 findMany + по 1 update лише для змінених клієнтів (+ для apply —
@@ -67,6 +69,29 @@ export const INCIDENT_2026_12_21_CLIENT_IDS: string[] = [
   'direct_1797010237902_50qyzmnyj', 'direct_1797078516259_ou3vinich', 'direct_1797189589021_j848vr73b',
   'direct_1797248192669_9e1z2g0iq', 'direct_1797407493804_mprebi4ds', 'direct_1797802005694_elpkxxigo',
 ];
+
+/**
+ * Стан ДО збою для клієнтів, яким крони 21.12 змінили state (з логів Vercel).
+ * Стан звіряємо лише для них: ставимо стан за Altegio, а якщо записів в Altegio немає — повертаємо цей.
+ * Іншим клієнтам state не чіпаємо (збій його не змінював).
+ */
+const INCIDENT_PREVIOUS_STATE: Record<string, string> = {
+  direct_1785598170995_6nr8pa8eo: 'client', direct_1786356218995_cftpynh5i: 'client',
+  direct_1786438494303_f92pt7v25: 'consultation', direct_1786554464144_dktsnfmb5: 'client',
+  direct_1788434705038_q7ugzh2i0: 'client', direct_1789736338647_d3mn4lbdw: 'consultation-booked',
+  direct_1790174153695_bxcio09dz: 'client', direct_1790241541417_gwuobkokq: 'client',
+  direct_1790490377348_jhj9zvrii: 'hair-extension', direct_1790681108697_zlal5sk7x: 'other-services',
+  direct_1791275530192_hyfn6bnw6: 'consultation', direct_1791651784871_5ydx9eu1c: 'client',
+  direct_1791759076744_kekatl0m6: 'client', direct_1792428000248_03kw09eyr: 'message',
+  direct_1792670633131_5tr302wg9: 'message', direct_1792832111028_udrrxruni: 'other-services',
+  direct_1792871916069_of8vp4udq: 'hair-extension', direct_1794049250888_gnhnupu2e: 'other-services',
+  direct_1794315941607_bou0w4kk5: 'other-services', direct_1794319675525_t11ks8voy: 'client',
+  direct_1794917356532_kddfp1w0j: 'client', direct_1794994562997_kmux8e83v: 'client',
+  direct_1796056839405_07w3ss4wl: 'message', direct_1796840647831_qien1gdt8: 'message',
+  direct_1797623474456_ee8t9sjpv: 'consultation-booked', direct_1797696565151_368whu0iw: 'consultation-booked',
+  direct_1797010237902_50qyzmnyj: 'client', direct_1797407493804_mprebi4ds: 'client',
+  direct_1797802005694_elpkxxigo: 'client',
+};
 
 /** Стани, які ставлять вручну або життєвий цикл бази — звірка з записами їх не перезаписує. */
 const PROTECTED_STATES = new Set(['inactive', 'binotel-lead', 'restored', 'all-good', 'too-expensive']);
@@ -194,11 +219,11 @@ export async function reconcileClientsFromAltegioApi(
       const { allGroups, dataSource, apiConfirmed } = await runWithAltegioDeadline(PER_CLIENT_API_BUDGET_MS, () =>
         loadAltegioRecordGroupsForClient(c.altegioClientId as number, { strategy: 'api-first' })
       );
-      if (dataSource !== 'api' || !apiConfirmed) {
-        row.skipped = apiConfirmed ? 'в Altegio немає записів' : 'Altegio не відповів — пропущено';
+      if (!apiConfirmed) {
+        row.skipped = 'Altegio не відповів — пропущено';
         continue;
       }
-      const groups = allGroups as RecordGroup[];
+      const groups = (dataSource === 'api' ? allGroups : []) as RecordGroup[];
       const consultGroups = filterRealConsultationRecordGroups(groups);
       const paidGroups = filterRealPaidRecordGroups(groups);
       const cardGroup = pickCardGroup([...consultGroups, ...paidGroups], todayKyiv);
@@ -207,28 +232,33 @@ export async function reconcileClientsFromAltegioApi(
       row.dates.consultation.to = cardConsult?.kyivDay || null;
       row.dates.paid.to = cardPaid?.kyivDay || null;
 
-      if (!cardGroup) {
-        row.skipped = 'в Altegio немає консультацій чи платних записів';
-        continue;
-      }
-      const cardMaster = masterFromGroup(cardGroup);
-      row.cardRecord = {
-        day: cardGroup.kyivDay,
-        type: cardGroup.groupType,
-        attendance: cardGroup.attendanceStatus,
-        master: cardMaster?.staffName ?? null,
-      };
-
       const update: Record<string, unknown> = {};
-      const expectedState = stateFromGroup(cardGroup);
-      if (expectedState && !PROTECTED_STATES.has(c.state || '') && expectedState !== c.state) {
-        row.changes.state = { from: c.state, to: expectedState };
-        update.state = expectedState;
+      if (cardGroup) {
+        row.cardRecord = {
+          day: cardGroup.kyivDay,
+          type: cardGroup.groupType,
+          attendance: cardGroup.attendanceStatus,
+          master: masterFromGroup(cardGroup)?.staffName ?? null,
+        };
+      } else {
+        row.skipped = 'в Altegio немає консультацій чи платних записів';
       }
-      if (cardMaster && cardMaster.staffName !== (c.serviceMasterName || '').trim()) {
-        row.changes.serviceMasterName = { from: c.serviceMasterName, to: cardMaster.staffName };
-        update.serviceMasterName = cardMaster.staffName;
-        update.serviceMasterAltegioStaffId = cardMaster.staffId;
+
+      // Стан — лише для клієнтів, яким його змінив збій: за Altegio, інакше — як було до збою.
+      const previousState = INCIDENT_PREVIOUS_STATE[id];
+      if (previousState && !PROTECTED_STATES.has(c.state || '')) {
+        const expectedState = (cardGroup && stateFromGroup(cardGroup)) || previousState;
+        if (expectedState !== c.state) {
+          row.changes.state = { from: c.state, to: expectedState };
+          update.state = expectedState;
+        }
+      }
+      // Майстер послуги — лише з платного запису (для консультацій поле свідомо порожнє).
+      const paidMaster = masterFromGroup(cardPaid);
+      if (paidMaster && paidMaster.staffName !== (c.serviceMasterName || '').trim()) {
+        row.changes.serviceMasterName = { from: c.serviceMasterName, to: paidMaster.staffName };
+        update.serviceMasterName = paidMaster.staffName;
+        update.serviceMasterAltegioStaffId = paidMaster.staffId;
       }
       const consultMaster = masterFromGroup(cardConsult);
       if (consultMaster && consultMaster.staffName !== (c.consultationMasterName || '').trim()) {
@@ -242,11 +272,12 @@ export async function reconcileClientsFromAltegioApi(
           if (update.state) {
             await logStateChange(id, String(update.state), c.state, 'altegio-api-reconcile-2026-12-21', {
               altegioClientId: c.altegioClientId,
-              cardDay: cardGroup.kyivDay,
+              cardDay: cardGroup?.kyivDay ?? null,
             });
           }
         }
         // Дати, відвідування й суми — наявний self-heal з API (той самий, що на сторінці Direct).
+        // Altegio відповів, тож записи, яких там немає, self-heal може очистити (allowClear).
         const heal = await runWithAltegioDeadline(PER_CLIENT_API_BUDGET_MS, () =>
           reconcileDirectClientRecordsFromAltegio(c.altegioClientId as number)
         );
