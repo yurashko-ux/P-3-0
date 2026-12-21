@@ -8,19 +8,7 @@
       "schedule": "*/15 * * * *"
     },
     {
-      "path": "/api/cron/exp-check",
-      "schedule": "0 3 * * *"
-    },
-    {
       "path": "/api/cron/reminders",
-      "schedule": "*/15 * * * *"
-    },
-    {
-      "path": "/api/cron/photo-reminders",
-      "schedule": "*/5 * * * *"
-    },
-    {
-      "path": "/api/cron/direct-reminders",
       "schedule": "*/15 * * * *"
     },
     {
@@ -78,10 +66,6 @@
     {
       "path": "/api/cron/direct-active-base-snapshot",
       "schedule": "30 3 * * *"
-    },
-    {
-      "path": "/api/cron/export-instagram-to-altegio",
-      "schedule": "0 4 * * *"
     },
     {
       "path": "/api/cron/sync-altegio-finance-transactions",
