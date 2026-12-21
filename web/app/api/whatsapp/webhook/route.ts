@@ -182,6 +182,7 @@ async function handleChange(value: ChangeValue) {
       name: names.get(from) ?? null,
       messageId: message.id,
       type: message.type ?? null,
+      mediaId: message.type === "image" ? message.image?.id ?? null : null,
       text: qrSource
         ? `${text} {QR ${qrNumber}: ${qrSource.name}}`
         : hotelCode

@@ -4,6 +4,7 @@
 
 import { createHmac, timingSafeEqual } from "crypto";
 import { kvRead, kvWrite } from "@/lib/kv";
+import { persistWhatsAppLog } from "@/lib/whatsapp/messages-store";
 
 export const WHATSAPP_WEBHOOK_PATH = "/api/whatsapp/webhook";
 export const WHATSAPP_WEBHOOK_URL = `https://p-3-0.vercel.app${WHATSAPP_WEBHOOK_PATH}`;
@@ -68,9 +69,13 @@ export type WhatsAppLogEntry = {
   text?: string | null;
   status?: string | null;
   error?: string | null;
+  /** id фото Meta (для вхідних зображень) */
+  mediaId?: string | null;
 };
 
 export async function rememberWhatsApp(entry: WhatsAppLogEntry): Promise<void> {
+  // Постійна історія переписок у БД (Офлайн ліди / Переписки); KV лишається для діагностики
+  await persistWhatsAppLog(entry);
   try {
     await kvWrite.lpush(WHATSAPP_LOG_KEY, JSON.stringify(entry));
     await kvWrite.ltrim(WHATSAPP_LOG_KEY, 0, LOG_LIMIT - 1);

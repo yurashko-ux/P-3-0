@@ -673,10 +673,17 @@ function ConsultationsPageContent() {
         )}
         {/* Статистика / Переписки / Журнал — у спільній панелі розділів (AdminTopNav) */}
         <Link
+          href={`/admin/direct/stats/offline-leads?month=${selectedMonth}`}
+          className="btn btn-outline btn-xs min-h-6 h-6 px-1.5 text-[10px] ml-auto"
+          title="Ліди з WhatsApp-бота: QR готелів, англомовний сайт, напряму"
+        >
+          Офлайн ліди
+        </Link>
+        <Link
           href="/admin/direct/stats/leads"
           target="_blank"
           rel="noopener noreferrer"
-          className="btn btn-outline btn-xs min-h-6 h-6 px-1.5 text-[10px] ml-auto"
+          className="btn btn-outline btn-xs min-h-6 h-6 px-1.5 text-[10px]"
         >
           Джерела
         </Link>

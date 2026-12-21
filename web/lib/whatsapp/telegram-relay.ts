@@ -13,6 +13,7 @@ import { TELEGRAM_ENV } from "@/lib/telegram/env";
 import { kvRead, kvWrite } from "@/lib/kv";
 import { downloadWhatsAppMedia, sendWhatsAppText } from "@/lib/whatsapp/cloud";
 import { hasCyrillic, translateForAdmin, translateForClient, translationEnabled } from "@/lib/whatsapp/translate";
+import { markWhatsAppSender, whatsappWindowOpen } from "@/lib/whatsapp/messages-store";
 
 export const SALON_WHATSAPP = "380930007800"; // +380 93 000 7800 — WhatsApp Business салону (Direct-менеджер)
 const HANDOFF_PREFIX = "whatsapp:handoff:";
@@ -373,6 +374,7 @@ export async function handleAdminTelegramMessage(message: TgIncoming): Promise<v
     await say(token, chatId, `❌ Не вдалося надіслати: ${escapeHtml(result.error)}`, message.message_id, [salonButton(waId)]);
     return;
   }
+  await markWhatsAppSender(result.messageId, `telegram:${message.from?.first_name || message.from?.username || chatId}`);
   if (result.messageId) {
     try {
       await kvWrite.lpush(TG_OUT_KEY, `${result.messageId}=${chatId}:${message.message_id}`);
@@ -418,4 +420,57 @@ export async function notifyRelayFailure(wamid: string, waId: string | null, err
   } catch (e) {
     console.error("[whatsapp/relay] Не вдалося повідомити про недоставлене", e instanceof Error ? e.message : e);
   }
+}
+
+// ---------- Адмін з Kresco → клієнт ----------
+
+export type KrescoReplyResult =
+  | { ok: true; sent: string; translated: boolean; language: string }
+  | { ok: false; error: string; windowClosed?: boolean };
+
+/**
+ * Відповідь клієнту з вікна переписки в Kresco: той самий шлях, що й Reply з Telegram
+ * (24-годинне вікно, автопереклад мовою клієнта, жива розмова), плюс копія адмінам у Telegram.
+ */
+export async function sendKrescoReply(waId: string, text: string, actor: string): Promise<KrescoReplyResult> {
+  const clean = text.trim();
+  if (!clean) return { ok: false, error: "Порожнє повідомлення" };
+  const window = await whatsappWindowOpen(waId);
+  if (!window.open) {
+    console.log("[whatsapp/kresco-reply] 24-годинне вікно закрите", { waId, lastIncomingAt: window.lastIncomingAt });
+    return { ok: false, windowClosed: true, error: "Минуло понад 24 години від останнього повідомлення клієнта — напишіть з WhatsApp салону." };
+  }
+  let handoff = await loadHandoff(waId);
+  if (!handoff) {
+    // Після відповіді адміна наступні повідомлення клієнта йдуть адмінам, а не в сценарій бота
+    await startHandoff(waId, null, null);
+    handoff = await loadHandoff(waId);
+  }
+  const language = handoff?.language || "English";
+  const translated = await translateForClient(clean, language);
+  const outgoing = translated || clean;
+  const result = await sendWhatsAppText(waId, outgoing);
+  if (result.ok === false) return { ok: false, error: result.error };
+  await markWhatsAppSender(result.messageId, `kresco:${actor}`);
+  if (handoff) await saveHandoff(waId, { ...handoff, lastActivityAt: new Date().toISOString() });
+  console.log("[whatsapp/kresco-reply] Надіслано клієнту", { waId, actor, translated: Boolean(translated) });
+
+  // Копія в Telegram, щоб адміни бачили, що клієнту вже відповіли
+  const { token, chatIds } = relayBot();
+  for (const chatId of chatIds) {
+    try {
+      const sent = await tg(token, "sendMessage", {
+        chat_id: chatId,
+        text: `${header(handoff ?? ({ waId, name: null, requestId: null } as Handoff))}\n💻 <b>${escapeHtml(actor)}</b> (Kresco) відповів(ла): ${escapeHtml(outgoing)}`,
+        parse_mode: "HTML",
+        disable_web_page_preview: true,
+        reply_markup: { inline_keyboard: [[replyButton(waId)]] },
+      });
+      await rememberTgMessages(chatId, messageIds(sent), waId);
+      await logTelegram({ kind: "kresco-reply-copy", chatId, waId, text: outgoing.slice(0, 500) });
+    } catch (error) {
+      console.warn("[whatsapp/kresco-reply] Не вдалося продублювати в Telegram", { chatId, message: error instanceof Error ? error.message : error });
+    }
+  }
+  return { ok: true, sent: outgoing, translated: Boolean(translated), language };
 }

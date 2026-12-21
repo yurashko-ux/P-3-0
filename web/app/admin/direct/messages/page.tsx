@@ -1,4 +1,4 @@
-// Розділ «Переписки»: зліва клієнти, справа ліди. Джерело лише показується.
+// Розділ «Переписки»: клієнти, ліди (Instagram) і WhatsApp-бот. Джерело лише показується.
 
 "use client";
 
@@ -19,6 +19,7 @@ import { LeadAgencyMark, LeadAgencyPending, StateIcon } from "../_components/Sta
 import { formatReplyAvgMinutes, formatWaitingClock, waitingElapsedMs } from "@/lib/direct-reply-time";
 import { MessagesHistoryModal } from "../_components/MessagesHistoryModal";
 import { PhoneCopyButton } from "../_components/PhoneCopyButton";
+import { WhatsAppChatModal } from "../_components/WhatsAppChatModal";
 
 type MessageRow = {
   id: string;
@@ -629,12 +630,131 @@ function ConversationTable({
   );
 }
 
+type WhatsAppChatRow = {
+  waId: string;
+  name: string | null;
+  lastAt: string;
+  lastText: string | null;
+  lastDirection: "in" | "out";
+  messageCount: number;
+  waiting: boolean;
+  windowOpen: boolean;
+  source: { kind: "qr"; qrNumber: number | null; name: string } | { kind: "site" } | { kind: "direct" };
+  client: { id: string; name: string } | null;
+};
+
+function waSourceLabel(s: WhatsAppChatRow["source"]): string {
+  if (s.kind === "qr") return `QR №${s.qrNumber ?? "?"}`;
+  return s.kind === "site" ? "Сайт" : "Напряму";
+}
+
+function waTimeLabel(iso: string, todayKyiv: string): string {
+  const day = kyivDayFromISO(iso);
+  const time = new Intl.DateTimeFormat("uk-UA", { timeZone: "Europe/Kyiv", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
+  if (day === todayKyiv) return time;
+  return `${day.slice(8, 10)}.${day.slice(5, 7)} ${time}`;
+}
+
+/** Чати WhatsApp-бота (офлайн-ліди): останні зверху, рожева крапка — клієнт чекає відповіді. */
+function WhatsAppConversationTable({ todayKyiv, onOpen, reloadKey }: { todayKyiv: string; onOpen: (row: WhatsAppChatRow) => void; reloadKey: number }) {
+  const [rows, setRows] = useState<WhatsAppChatRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch("/api/admin/whatsapp/chats", { credentials: "include", cache: "no-store" });
+      const json = (await res.json()) as { ok: boolean; rows?: WhatsAppChatRow[]; error?: string };
+      if (!res.ok || !json.ok) throw new Error(json.error || "Не вдалося завантажити WhatsApp-чати");
+      setRows(json.rows || []);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Помилка");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    const timer = window.setInterval(() => void load(), 30_000);
+    return () => window.clearInterval(timer);
+  }, [load, reloadKey]);
+
+  const waiting = rows.filter((r) => r.waiting).length;
+
+  return (
+    <section className="min-w-0 max-w-[30rem]">
+      <div className="mb-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-1">
+        <div className="inline-flex items-baseline gap-1">
+          <h2 className="text-xs font-semibold leading-none">WhatsApp-бот</h2>
+          <span className="text-[11px] tabular-nums text-gray-500">{rows.length}</span>
+        </div>
+        <span className="text-[11px] leading-none text-gray-600" title="Чати, де остання репліка від клієнта">
+          Очікують: <span className="tabular-nums font-semibold text-pink-600">{waiting}</span>
+        </span>
+        <Link href="/admin/direct/stats/offline-leads" className="text-[11px] leading-none text-blue-600 hover:underline">
+          Офлайн ліди →
+        </Link>
+      </div>
+      {error ? <div className="alert alert-error mb-1 py-1 text-sm">{error}</div> : null}
+      <div className="card bg-base-100 shadow-sm">
+        <div className="card-body max-h-[calc(100vh-4.25rem-var(--admin-nav-h,0px))] overflow-y-auto overscroll-contain p-1">
+          {loading ? (
+            <div className="flex justify-center py-8">
+              <span className="loading loading-spinner loading-md" />
+            </div>
+          ) : rows.length === 0 ? (
+            <p className="py-6 text-center text-gray-500">У WhatsApp-бот ще ніхто не писав.</p>
+          ) : (
+            <table className="table table-xs w-full [&_td]:py-0.5 [&_td]:text-[11px] [&_th]:py-0.5 [&_th]:text-[11px]">
+              <thead className="sticky top-0 z-10 bg-base-100">
+                <tr>
+                  <th>Клієнт</th>
+                  <th>Останнє</th>
+                  <th>Джерело</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.waId} className="cursor-pointer hover:bg-gray-50" onClick={() => onOpen(r)}>
+                    <td className="max-w-[10rem]">
+                      <div className="flex items-center gap-1">
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${r.waiting ? "bg-pink-500" : "bg-transparent"}`} />
+                        <span className="truncate font-medium">{r.client?.name || r.name || `+${r.waId}`}</span>
+                      </div>
+                      <div className="pl-3 text-[10px] text-gray-500">+{r.waId}</div>
+                    </td>
+                    <td className="max-w-[13rem]">
+                      <div className="truncate">
+                        {r.lastDirection === "out" ? <span className="text-gray-400">Ми: </span> : null}
+                        {r.lastText || "—"}
+                      </div>
+                      <div className="text-[10px] tabular-nums text-gray-400">
+                        {waTimeLabel(r.lastAt, todayKyiv)} · {r.messageCount}
+                        {!r.windowOpen ? " · 24 год минуло" : ""}
+                      </div>
+                    </td>
+                    <td className="whitespace-nowrap text-gray-600">{waSourceLabel(r.source)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export default function DirectMessagesPage() {
   const clients = useConversationList("clients");
   const leads = useConversationList("leads");
   const [messagesClient, setMessagesClient] = useState<MessageRow | null>(null);
   const [messagesContactKind, setMessagesContactKind] = useState<Audience>("clients");
   const [fullscreenAvatar, setFullscreenAvatar] = useState<{ src: string; username: string } | null>(null);
+  const [waChat, setWaChat] = useState<{ waId: string; name: string | null } | null>(null);
+  const [waReload, setWaReload] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const todayKyiv = kyivDayFromISO(new Date().toISOString());
 
@@ -690,7 +810,20 @@ export default function DirectMessagesPage() {
           onOpenMessages={openMessages("leads")}
           onOpenAvatar={setFullscreenAvatar}
         />
+        <WhatsAppConversationTable
+          todayKyiv={todayKyiv}
+          reloadKey={waReload}
+          onOpen={(row) => setWaChat({ waId: row.waId, name: row.client?.name || row.name })}
+        />
       </div>
+      <WhatsAppChatModal
+        waId={waChat?.waId ?? null}
+        fallbackName={waChat?.name}
+        onClose={() => {
+          setWaChat(null);
+          setWaReload((n) => n + 1);
+        }}
+      />
 
       {fullscreenAvatar ? (
         <div

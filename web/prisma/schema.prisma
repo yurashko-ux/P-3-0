@@ -2403,3 +2403,32 @@ model HotelCommissionPayout {
   @@index([sourceCode])
   @@map("hotel_commission_payouts")
 }
+
+/// Повідомлення WhatsApp-бота (вхідні й вихідні) — постійна історія переписок для «Офлайн лідів» і «Переписок».
+/// Пишеться з rememberWhatsApp (lib/whatsapp/cloud.ts); раніше історія жила лише в KV (останні 200 записів).
+model WhatsAppMessage {
+  id        String   @id @default(uuid())
+  /// id повідомлення Meta (wamid) — для статусів доставки і захисту від дублів
+  wamid     String?  @unique
+  /// Номер клієнта (wa_id) без «+»
+  waId      String
+  /// in — від клієнта, out — від бота / адміна
+  direction String
+  /// text | interactive | button | image | ...
+  type      String?
+  text      String?
+  /// id фото Meta (дійсний ~30 днів) — показ через /api/admin/whatsapp/media/<id>
+  mediaId   String?
+  /// Ім'я профілю WhatsApp клієнта (з вхідних)
+  name      String?
+  /// Хто надіслав вихідне: bot | telegram | kresco:<логін>
+  sentBy    String?
+  /// sent | delivered | read | failed
+  status    String?
+  error     String?
+  createdAt DateTime @default(now())
+
+  @@index([waId, createdAt])
+  @@index([createdAt])
+  @@map("whatsapp_messages")
+}
