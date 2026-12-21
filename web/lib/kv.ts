@@ -423,7 +423,37 @@ export function invalidateKvListCache(key: string) {
   listCache.delete(key);
 }
 
+// ⚠️ ЗАХИСТ ВІД «ОЖИВЛЕННЯ» СТАРОЇ ЛОГІКИ.
+// До 21.12.2026 повне читання цих логів (0..9999) завжди падало на ліміті Upstash 10 МБ і
+// повертало [] — щонайменше тиждень (ймовірно з листопада) усі крони/вебхук працювали так,
+// ніби логу немає. Коли читання частинами повернуло 10 000 старих вебхуків, cron
+// update-direct-states почав масово переписувати стани й майстрів клієнтів застарілими даними.
+// Тому великі діапазони (> LOG_FULL_READ_MAX елементів) свідомо повертають [] — як і раніше,
+// але без 10-МБ запиту. Увімкнути повне читання: KV_ALTEGIO_LOG_FULL_READ=1 (лише після
+// перевірки, що логіка на основі логу не зіпсує дані).
+const LOG_FULL_READ_MAX = 1000;
+let fullReadSkipWarned = false;
+
 async function kvLRange(key: string, start = 0, stop = -1): Promise<string[]> {
+  if (
+    LIST_CACHE_KEYS.has(key) &&
+    process.env.KV_ALTEGIO_LOG_FULL_READ !== '1' &&
+    (stop < 0 || start < 0 || stop - start + 1 > LOG_FULL_READ_MAX)
+  ) {
+    if (!fullReadSkipWarned) {
+      fullReadSkipWarned = true;
+      console.warn('[kv] Повне читання логу Altegio вимкнено (KV_ALTEGIO_LOG_FULL_READ≠1) — повертаю []', {
+        key,
+        start,
+        stop,
+      });
+    }
+    return [];
+  }
+  // Поки повне читання вимкнене, діапазони тут ≤ 1000 — читаємо напряму, без кешу всього логу.
+  if (LIST_CACHE_KEYS.has(key) && process.env.KV_ALTEGIO_LOG_FULL_READ !== '1') {
+    return kvLRangeChunked(key, start, stop);
+  }
   if (!LIST_CACHE_KEYS.has(key) || start < 0 || stop < 0) return kvLRangeChunked(key, start, stop);
   const cached = listCache.get(key);
   if (cached && Date.now() - cached.at < LIST_CACHE_TTL_MS && stop <= cached.stop) {
