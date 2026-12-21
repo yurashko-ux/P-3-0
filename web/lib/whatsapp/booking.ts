@@ -241,7 +241,7 @@ async function askService(io: BookingIO, restart = false) {
   if (restart) await io.clearPhotos();
   await io.saveState(fresh());
   await io.sendList(
-    "Step 1 of 3 — which service are you interested in?\nКрок 1 з 3 — яка послуга вас цікавить?",
+    "Step 1 of 3 — which service are you interested in?",
     "Choose service",
     BOOKING_SERVICES.map((s) => ({ id: `svc:${s.id}`, title: s.label, description: s.hint })),
   );
@@ -262,8 +262,7 @@ async function askPhoto(io: BookingIO, state: BookingState) {
       "Step 2 of 3 — send 1–3 photos of your hair and we'll tell you the price:\n" +
       "• daylight, no filters\n• hair loose, from the back\n• a photo of the look you like, if you have one\n\n" +
       "📷 Tap the camera icon next to the message field to take a photo.\n" +
-      "No photo right now? Tap “Skip photo”.\n" +
-      "Крок 2 з 3 — надішліть фото волосся або натисніть «Skip photo».",
+      "No photo right now? Tap “Skip photo”.",
     [
       { id: BUTTON_TAKE_PHOTO, title: "📷 Take photo now" },
       { id: BUTTON_SKIP_PHOTO, title: "Skip photo" },
@@ -277,7 +276,7 @@ async function askDay(io: BookingIO, state: BookingState) {
   const days = availableDays(now);
   await io.saveState({ ...state, step: "day", updatedAt: new Date().toISOString() });
   await io.sendList(
-    "Step 3 of 3 — which day suits you?\nКрок 3 з 3 — який день вам зручний?",
+    "Step 3 of 3 — which day suits you?",
     "Choose day",
     days.map((d, i) => ({
       id: `day:${d}`,
@@ -292,7 +291,7 @@ async function askTime(io: BookingIO, state: BookingState) {
   if (!times.length) return askDay(io, { ...state, day: null });
   await io.saveState({ ...state, step: "time", updatedAt: new Date().toISOString() });
   await io.sendList(
-    `${formatDay(state.day!)} — what time would you prefer?\nЯкий час вам зручний?`,
+    `${formatDay(state.day!)} — what time would you prefer?`,
     "Choose time",
     times.map((t) => ({ id: `time:${t}`, title: t })),
   );
@@ -314,10 +313,10 @@ async function askConfirm(io: BookingIO, state: BookingState) {
 
 async function welcome(io: BookingIO) {
   await io.sendButtons(
-    "Вітаємо в Home Beauty! 👋\nWelcome to Home Beauty!\n\nОберіть, будь ласка / Please choose:",
+    "Welcome to Home of Beauty! 👋\n\nPlease choose:",
     [
-      { id: BUTTON_BOOK, title: "Записатися / Book" },
-      { id: BUTTON_ADMIN, title: "Адмін / Admin" },
+      { id: BUTTON_BOOK, title: "Book" },
+      { id: BUTTON_ADMIN, title: "Admin" },
     ],
   );
 }
@@ -337,7 +336,7 @@ export async function handleBookingMessage(
 
   if (msg.buttonId === BUTTON_ADMIN) {
     await io.notifyAdminCall(waId, name, state);
-    await io.sendText("An administrator will reply here shortly.\nАдміністратор відповість вам тут найближчим часом.");
+    await io.sendText("An administrator will reply here shortly.");
     return null;
   }
 
@@ -374,14 +373,14 @@ export async function handleBookingMessage(
     await io.saveState({ ...state, updatedAt: new Date().toISOString() });
     // На альбом з кількох фото відповідаємо один раз — на найперше; фото до вибору послуги просто зберігаємо
     if (state.step === "photo" && first) {
-      await io.sendButtons("Thank you for the photo! 📸 Send more if you like, then tap “Pick a time”.\nДякуємо за фото!", [
+      await io.sendButtons("Thank you for the photo! 📸 Send more if you like, then tap “Pick a time”.", [
         { id: BUTTON_PICK_TIME, title: "Pick a time" },
         { id: BUTTON_ADMIN, title: "Admin" },
       ]);
     } else if (state.step !== "photo" && state.step !== "service" && !albumPart) {
       // Фото після «Skip photo» (на кроці дня, часу чи підтвердження): дякуємо і повторюємо поточний крок, щоб клієнт не чекав мовчки
       console.log("[whatsapp/booking] Фото після кроку фото — повторюємо поточний крок", { waId, step: state.step });
-      await io.sendText("Thank you for the photo! 📸 Дякуємо за фото!");
+      await io.sendText("Thank you for the photo! 📸");
       if (state.step === "day") await askDay(io, state);
       else if (state.step === "time") await askTime(io, state);
       else await askConfirm(io, state);
@@ -394,8 +393,7 @@ export async function handleBookingMessage(
     if (state.service && state.step !== "photo") await io.saveState({ ...state, step: "photo", updatedAt: new Date().toISOString() });
     await io.sendButtons(
       "Tap 📷 (camera) right next to the message field below, take a photo of your hair from the back and send it here.\n" +
-        "On a computer: tap 📎 / + and choose a photo.\n" +
-        "Натисніть 📷 біля поля для повідомлення внизу і надішліть фото волосся.",
+        "On a computer: tap 📎 / + and choose a photo.",
       [
         { id: BUTTON_SKIP_PHOTO, title: "Skip photo" },
         { id: BUTTON_ADMIN, title: "Admin" },
@@ -455,8 +453,7 @@ export async function handleBookingMessage(
         `💇 ${request.service}\n🗓 ${formatDay(request.day)}, ${request.time}\n\n` +
         "An administrator will confirm the time and price here shortly. " +
         "Sometimes we reply from our salon WhatsApp +380 93 000 7800 — that's us too 🙂\n" +
-        "To start a new request, type “menu”.\n\n" +
-        "Дякуємо! Адміністратор підтвердить час і ціну найближчим часом.",
+        "To start a new request, type “menu”.",
     );
     return request;
   }
