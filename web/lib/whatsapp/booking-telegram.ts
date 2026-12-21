@@ -2,6 +2,7 @@
 // Бот і адресати — lib/whatsapp/telegram-relay.ts (окремий бот WHATSAPP_TG_BOT_TOKEN дає відповідати клієнту Reply-єм).
 
 import { downloadWhatsAppMedia } from "@/lib/whatsapp/cloud";
+import { saveBookingRequestFromBot } from "@/lib/whatsapp/booking-requests";
 import { formatDay, logBookingRequest, type BookingRequest, type BookingState } from "@/lib/whatsapp/booking";
 import { offlineSourceForWaId } from "@/lib/lead-sources-offline";
 import {
@@ -89,6 +90,15 @@ async function sendToAdmins(
 }
 
 export async function notifyAdminsAboutBooking(request: BookingRequest): Promise<void> {
+  // Сіра заявка в журналі Kresco (план А). Помилка не зупиняє сповіщення в Telegram.
+  try {
+    await saveBookingRequestFromBot(request);
+  } catch (error) {
+    console.error("[whatsapp/booking] Не вдалося зберегти заявку для журналу", {
+      id: request.id,
+      error: error instanceof Error ? error.message : error,
+    });
+  }
   const photos = (await Promise.all(request.photos.map((id) => downloadWhatsAppMedia(id)))).filter(
     (p): p is { data: ArrayBuffer; mime: string } => Boolean(p),
   );
@@ -103,7 +113,7 @@ export async function notifyAdminsAboutBooking(request: BookingRequest): Promise
       ? `📷 Фото: ${photos.length}${photos.length < request.photos.length ? ` (не вдалося завантажити: ${request.photos.length - photos.length})` : ""}`
       : `📷 Фото: клієнт пропустив — попросіть фото в чаті перед підтвердженням`,
     ``,
-    `⚠️ Це заявка, а не запис: перевірте графік у журналі, підтвердіть час клієнту і внесіть запис.`,
+    `⚠️ Це заявка, а не запис: у журналі вона сірим блоком у Ірини. Перевірте графік, підтвердіть час клієнту і натисніть «Підтвердити» в заявці.`,
     relayBot().replies
       ? `↩️ Відповісти з Telegram: Reply на це повідомлення — клієнт отримає текст з номера бота.`
       : `Відповідати клієнту в WhatsApp англійською.`,

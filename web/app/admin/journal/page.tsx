@@ -78,6 +78,8 @@ function MobileWeekBar({ day, onPick }: { day: string; onPick: (ymd: string) => 
 export default function JournalDayPage() {
   const { day, setDay, viewMode, setSidebarActions } = useJournalDay();
   const [appointments, setAppointments] = useState<JournalGridAppointment[]>([]);
+  /** Сірі заявки з WhatsApp-бота (не записи) */
+  const [requests, setRequests] = useState<JournalGridAppointment[]>([]);
   const [masters, setMasters] = useState<JournalMaster[]>([]);
   const [staff, setStaff] = useState<JournalMaster[]>([]);
   const [services, setServices] = useState<JournalService[]>([]);
@@ -160,6 +162,7 @@ export default function JournalDayPage() {
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Помилка журналу");
       setAppointments(json.appointments || []);
+      setRequests(json.requests || []);
       setMasters(json.masters || []);
       setStaff(json.staff || json.masters || []);
       setServices(json.services || []);
@@ -223,7 +226,51 @@ export default function JournalDayPage() {
     setFormOpen(true);
   };
 
+  /** Сіра заявка бота → форма запису з даними заявки і кнопкою «Підтвердити» */
+  const openRequest = async (row: JournalGridAppointment) => {
+    if (!row.requestId) return;
+    setError(null);
+    setNotice("Відкриваю заявку…");
+    try {
+      const res = await fetch(`/api/admin/journal/booking-requests/${row.requestId}`, {
+        method: "POST",
+        credentials: "include",
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || "Не вдалося відкрити заявку");
+      const r = json.request;
+      const c = json.client;
+      setDraft({
+        bookingRequestId: r.id,
+        bookingRequestLabel: `Заявка #${r.botRequestId}: ${r.service}, ${r.kyivDay.slice(8, 10)}.${r.kyivDay.slice(5, 7)} о ${r.time}`,
+        directClientId: c.id,
+        clientLabel: c.label,
+        clientPhone: c.phone,
+        clientInstagram: c.instagram,
+        clientSpent: c.spent,
+        clientVisits: c.visits,
+        altegioClientId: c.altegioClientId,
+        masterId: String(r.altegioStaffId),
+        datetime: `${r.kyivDay}T${r.time}`,
+        seanceLength: r.seanceLength,
+        comment: r.comment,
+        attendance: 0,
+        serviceIds: [],
+      });
+      setNotice(null);
+      setFormOpen(true);
+    } catch (err) {
+      setNotice(null);
+      setError(err instanceof Error ? err.message : "Помилка заявки");
+      void load(day);
+    }
+  };
+
   const openExisting = async (row: JournalGridAppointment) => {
+    if (row.status === "request") {
+      void openRequest(row);
+      return;
+    }
     const p = kyivParts(row.datetime);
     // Швидкий чернетка з сітки, далі дотягуємо повну картку
     setDraft({
@@ -580,7 +627,7 @@ export default function JournalDayPage() {
           <JournalDayGrid
             day={day}
             masters={masters}
-            appointments={appointments}
+            appointments={[...appointments, ...requests]}
             loading={loading}
             onEmptySlot={openNew}
             onAppointment={openExisting}

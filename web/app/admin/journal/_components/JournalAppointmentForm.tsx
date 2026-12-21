@@ -71,6 +71,9 @@ type GoodDraft = {
 
 export type JournalAppointmentDraft = {
   id?: string;
+  /** Сіра заявка з WhatsApp-бота: «Підтвердити» створює запис і закриває заявку */
+  bookingRequestId?: string;
+  bookingRequestLabel?: string;
   directClientId?: string;
   clientLabel?: string;
   clientPhone?: string | null;
@@ -872,6 +875,7 @@ export function JournalAppointmentForm({
         );
       }
       const payload = {
+        ...(draft?.bookingRequestId && !draft?.id ? { bookingRequestId: draft.bookingRequestId } : {}),
         directClientId,
         masterId: String(primaryStaffId),
         datetime,
@@ -912,6 +916,28 @@ export function JournalAppointmentForm({
       if (opts?.thenCheckout && onCheckout && savedId) {
         onCheckout(savedId);
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Помилка");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /** Скасувати сіру заявку бота (запис не створюється) */
+  const cancelRequest = async () => {
+    if (!draft?.bookingRequestId) return;
+    if (!confirm("Скасувати заявку з WhatsApp-бота? Запис не буде створено.")) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/journal/booking-requests/${draft.bookingRequestId}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || "Помилка скасування заявки");
+      onSaved(null);
+      onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Помилка");
     } finally {
@@ -1041,7 +1067,19 @@ export function JournalAppointmentForm({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="bg-white border-b px-3 py-2 flex flex-wrap items-center gap-2 shrink-0">
-          <p className="font-bold text-base">{draft?.id ? "Запис" : "Новий запис"}</p>
+          <p className="font-bold text-base">
+            {draft?.id ? "Запис" : draft?.bookingRequestId ? "Заявка з WhatsApp-бота" : "Новий запис"}
+          </p>
+          {draft?.bookingRequestId && !draft?.id ? (
+            <button
+              type="button"
+              className="btn btn-xs btn-ghost text-red-600"
+              disabled={saving}
+              onClick={() => void cancelRequest()}
+            >
+              Скасувати заявку
+            </button>
+          ) : null}
           <span className="hidden sm:inline text-[11px] text-gray-500">Kresco ↔ Altegio</span>
           <div className="flex-1" />
           {draft?.id && (
@@ -1074,7 +1112,7 @@ export function JournalAppointmentForm({
             </button>
           )}
           <button className="btn btn-sm btn-primary" disabled={saving} onClick={() => void submit()}>
-            {saving ? "…" : draft?.id ? "Зберегти зміни" : "Записати"}
+            {saving ? "…" : draft?.id ? "Зберегти зміни" : draft?.bookingRequestId ? "Підтвердити" : "Записати"}
           </button>
           </div>
           <button className="btn btn-sm btn-ghost" onClick={onClose}>
@@ -1083,6 +1121,12 @@ export function JournalAppointmentForm({
         </div>
 
         {error && <div className="alert alert-error text-sm py-2 mx-3 mt-2 shrink-0">{error}</div>}
+        {draft?.bookingRequestId && !draft?.id ? (
+          <div className="mx-3 mt-2 shrink-0 rounded-lg border border-dashed border-gray-400 bg-gray-50 px-3 py-2 text-xs text-gray-700">
+            {draft.bookingRequestLabel || "Заявка з WhatsApp-бота"}. Перевірте майстра, час і послуги, домовтеся з клієнтом і
+            натисніть «Підтвердити» — створиться звичайний запис (і в Altegio).
+          </div>
+        ) : null}
 
         {/* Ліва вужча · центр · права трохи ширша (ПІБ + visits в один рядок) */}
         <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden p-3 pb-4 grid grid-cols-1 lg:grid-cols-12 gap-3">
@@ -1924,7 +1968,7 @@ export function JournalAppointmentForm({
             disabled={saving}
             onClick={() => void submit()}
           >
-            {saving ? "…" : draft?.id ? "Зберегти" : "Записати"}
+            {saving ? "…" : draft?.id ? "Зберегти" : draft?.bookingRequestId ? "Підтвердити" : "Записати"}
           </button>
         </div>
       </div>

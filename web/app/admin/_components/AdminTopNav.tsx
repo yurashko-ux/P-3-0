@@ -94,7 +94,7 @@ export function getAdminNavItems(permissions: Permissions | null): AdminNavItem[
       key: "leads",
       href: "/admin/direct/stats/consultations",
       label: "Ліди",
-      activePrefixes: ["/admin/direct/stats/consultations", "/admin/direct/stats/leads"],
+      activePrefixes: ["/admin/direct/stats/consultations", "/admin/direct/stats/leads", "/admin/direct/stats/commissions"],
     });
   }
   if (allowed("teamSection")) {

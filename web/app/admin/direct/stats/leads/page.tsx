@@ -619,6 +619,11 @@ export default function LeadSourcesPage() {
             }}
           />
         </label>
+        {sources.some((source) => source.kind === "offline") ? (
+          <Link className="btn btn-outline btn-sm" href="/admin/direct/stats/commissions">
+            Комісії готелів
+          </Link>
+        ) : null}
         {sources.some((source) => source.kind === "offline" && source.qrNumber) ? (
           <a
             className="btn btn-outline btn-sm"

@@ -13,6 +13,7 @@ import { isHiddenJournalStaff, loadHiddenStaffIndex } from "@/lib/team/hidden-st
 import { readTeamMemberAvatar } from "@/lib/team/avatar";
 import { hasCachedClientAvatar } from "@/lib/journal/cached-client-avatar";
 import { ensureCanonicalServicesSeeded } from "@/lib/journal/services";
+import { listBookingRequestsForDay, markBookingRequestConfirmed } from "@/lib/whatsapp/booking-requests";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -140,10 +141,17 @@ export async function GET(req: NextRequest) {
       };
     });
 
+    // Сірі заявки з WhatsApp-бота — окремим списком (не записи, у статистику не йдуть)
+    const requests = await listBookingRequestsForDay(day).catch((err) => {
+      console.warn("[journal/appointments] Не вдалося прочитати заявки бота:", err instanceof Error ? err.message : err);
+      return [];
+    });
+
     return NextResponse.json({
       ok: true,
       day,
       appointments: appointmentsWithStats,
+      requests,
       masters,
       staff,
       services,
@@ -173,6 +181,14 @@ export async function POST(req: NextRequest) {
       actor: auth.type === "user" ? auth.login : auth.type,
     });
     await refreshDirectCardAfterJournalChange(appointment.id);
+    // Запис створено з сірої заявки бота — позначаємо її підтвердженою
+    if (typeof body.bookingRequestId === "string" && body.bookingRequestId) {
+      await markBookingRequestConfirmed(
+        body.bookingRequestId,
+        appointment.id,
+        auth.type === "user" ? auth.login : auth.type,
+      ).catch((err) => console.error("[api/admin/journal/appointments] Не вдалося позначити заявку:", err));
+    }
     return NextResponse.json({ ok: true, appointment, warning: altegioMirrorWarning(appointment) });
   } catch (err) {
     console.error("[api/admin/journal/appointments] POST error:", err);

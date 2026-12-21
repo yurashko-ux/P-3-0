@@ -65,7 +65,10 @@ export type JournalGridAppointment = {
   seanceLength: number;
   attendance: number | null;
   comment?: string | null;
+  /** "request" — сіра заявка з WhatsApp-бота (не запис: не блокує час, не йде в Altegio) */
   status: string;
+  /** Для status = "request": id заявки (BookingRequest) */
+  requestId?: string;
   syncError: string | null;
   masterId: string | null;
   altegioStaffId: number | null;
@@ -94,6 +97,9 @@ export type JournalGridAppointment = {
     hasAvatar?: boolean;
   } | null;
 };
+
+/** Сірий блок заявки з WhatsApp-бота */
+const REQUEST_COLORS = { bg: "#f3f4f6", border: "#9ca3af", strip: "#9ca3af", text: "#374151" };
 
 const START_HOUR = 9;
 /** Кінець шкали. Довший запис обрізається тут, унизу картки лишається його справжній час. */
@@ -368,19 +374,20 @@ function StaffDayColumn({
         const phone = phoneOf(row);
         const consultation = titles.some((title) => classifyServiceKind(title) === "consultation");
         const att = normalizeAttendance(row.attendance);
-        const colors = attendanceBlockStyle(consultation ? 2 : att);
+        const isRequest = row.status === "request";
+        const colors = isRequest ? REQUEST_COLORS : attendanceBlockStyle(consultation ? 2 : att);
         const leftPx = 3 + lane * OVERLAP_OFFSET_PX;
         const topPx = Math.max(0, top);
         const columnPx = bodyHeight(hourPx, endHour);
         const bottomPx = Math.max(0, columnPx - topPx - height);
         // Збережено в Kresco, але запис або чек ще не продубльовано в Altegio.
-        const mirrorPending = isAltegioMirrorPending(row) || isAltegioMirrorPending(row.checkout);
+        const mirrorPending = !isRequest && (isAltegioMirrorPending(row) || isAltegioMirrorPending(row.checkout));
         return (
           <div
             key={row.id}
             className={`absolute overflow-hidden rounded-md border text-left shadow-sm flex flex-col ${
               mirrorPending ? "ring-2 ring-amber-500" : row.status === "sync_error" ? "ring-2 ring-red-500" : ""
-            }`}
+            } ${isRequest ? "border-dashed opacity-90" : ""}`}
             style={{
               top: topPx,
               bottom: bottomPx,
@@ -399,7 +406,7 @@ function StaffDayColumn({
               data-journal-strip="1"
               onMouseEnter={(e) => {
                 e.stopPropagation();
-                onStripEnter(row, e.currentTarget);
+                if (!isRequest) onStripEnter(row, e.currentTarget);
               }}
               onMouseLeave={(e) => {
                 e.stopPropagation();
@@ -407,9 +414,13 @@ function StaffDayColumn({
               }}
               onClick={(e) => {
                 e.stopPropagation();
-                showPeek(row, e.currentTarget, true);
+                // Заявка не має попапу перегляду — одразу відкриваємо підтвердження
+                if (isRequest) onAppointment(row);
+                else showPeek(row, e.currentTarget, true);
               }}
-              onTouchStart={(e) => onTouchStart(row, e.currentTarget)}
+              onTouchStart={(e) => {
+                if (!isRequest) onTouchStart(row, e.currentTarget);
+              }}
               onTouchEnd={onTouchEnd}
               onTouchMove={() => onTouchMove()}
               onContextMenu={(e) => e.preventDefault()}
@@ -460,7 +471,9 @@ function StaffDayColumn({
                   оплачено {Number(row.checkout.paidAmount).toLocaleString("uk-UA")} грн
                 </div>
               ) : null}
-              {mirrorPending ? (
+              {isRequest ? (
+                <div className="text-[10px] font-semibold leading-tight">заявка бота · не підтверджено</div>
+              ) : mirrorPending ? (
                 <div className="text-[10px] text-amber-800 font-semibold leading-tight">не продубльовано в Altegio</div>
               ) : row.status === "sync_error" ? (
                 <div className="text-[10px] text-red-800 font-semibold leading-tight">помилка sync</div>

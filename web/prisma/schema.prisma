@@ -941,6 +941,9 @@ model LeadSource {
   kind      String
   /// Офлайн (QR): порядковий номер у центрі QR і в посиланні /q/<номер>. Лише для kind = offline.
   qrNumber  Int?     @unique
+  /// Офлайн (QR): хто отримує комісію (адміністратор готелю) і відсоток від чека першого візиту клієнта
+  contactName       String?
+  commissionPercent Float?
   enabled   Boolean  @default(true)
   /// Приховано зі списку вибору (напр. у ручному призначенні джерела для лідів без ad_id).
   /// Не впливає на вже проставлені ліди і статистику — лише на видимість у дропдаунах.
@@ -2321,4 +2324,82 @@ model BusinessProcessVersion {
 
   @@unique([processId, version])
   @@map("business_process_versions")
+}
+
+/// Заявка на запис з WhatsApp-бота (план А): у журналі — сірий блок, не блокує час, не йде в Altegio,
+/// не рахується у фінзвіті. Адміністратор «Підтверджує» → створюється звичайний SalonAppointment.
+model BookingRequest {
+  id             String    @id @default(uuid())
+  /// id заявки бота (#… у Telegram)
+  botRequestId   String    @unique
+  waId           String
+  clientName     String?
+  /// Назва послуги з бота (англійською)
+  service        String
+  kyivDay        String
+  /// "HH:MM" за Києвом
+  time           String
+  datetime       DateTime
+  seanceLength   Int       @default(7200)
+  photoCount     Int       @default(0)
+  /// Майстер сірого блоку (усі заявки бота — до Ірини)
+  altegioStaffId Int?
+  /// Офлайн-джерело (QR), з якого прийшов клієнт
+  leadSourceCode String?
+  /// new | confirmed | cancelled
+  status         String    @default("new")
+  appointmentId  String?
+  directClientId String?
+  handledBy      String?
+  handledAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([kyivDay, status])
+  @@index([waId])
+  @@map("booking_requests")
+}
+
+/// Комісія адміністратору готелю (офлайн-джерело QR): % від чека ПЕРШОГО оплаченого візиту клієнта.
+/// Один клієнт — одна комісія на джерело. Відсоток і суму фіксуємо на момент нарахування.
+model HotelCommission {
+  id             String   @id @default(uuid())
+  sourceCode     String
+  directClientId String
+  waId           String?
+  appointmentId  String   @unique
+  kyivDay        String
+  clientName     String?
+  checkTotal     Float
+  percent        Float
+  amount         Float
+  /// null — ще не виплачено
+  payoutId       String?
+  createdAt      DateTime @default(now())
+
+  payout HotelCommissionPayout? @relation(fields: [payoutId], references: [id], onDelete: SetNull)
+
+  @@unique([sourceCode, directClientId])
+  @@index([sourceCode])
+  @@index([payoutId])
+  @@map("hotel_commissions")
+}
+
+/// Виплата комісій адміністратору готелю. Записується і як витрата Креско (FinanceDocument, стаття «Комісії готелям»).
+model HotelCommissionPayout {
+  id                String   @id @default(uuid())
+  sourceCode        String
+  amount            Float
+  kyivDay           String
+  accountId         Int?
+  accountTitle      String?
+  financeDocumentId String?
+  comment           String?
+  createdBy         String?
+  createdAt         DateTime @default(now())
+
+  commissions HotelCommission[]
+
+  @@index([sourceCode])
+  @@map("hotel_commission_payouts")
 }
