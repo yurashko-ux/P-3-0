@@ -144,15 +144,21 @@ export async function POST(req: NextRequest) {
   try {
     const force = req.nextUrl.searchParams.get("force") === "1";
     const now = getKyivNow();
-    const marketing = await deliverDueMarketingReports({
-      runKyivDay: now.kyivDay,
-      nowMinutes: now.hours * 60 + now.minutes,
-      force: req.nextUrl.searchParams.get("marketing") === "1",
-    }).catch((err: unknown) => {
-      const message = err instanceof Error ? err.message : String(err);
-      console.error("[cron/reports-daily] Маркетинговий звіт:", message);
-      return { ok: false, skipped: "error", chatId: null, items: [], error: message };
-    });
+    // Маркетинговий звіт у Telegram вимкнено за рішенням власника (21.12.2026).
+    // Увімкнути автоматичну відправку — MARKETING_REPORTS_ENABLED=1; разово вручну — ?marketing=1.
+    const marketingForce = req.nextUrl.searchParams.get("marketing") === "1";
+    const marketingEnabled = process.env.MARKETING_REPORTS_ENABLED === "1" || marketingForce;
+    const marketing = marketingEnabled
+      ? await deliverDueMarketingReports({
+          runKyivDay: now.kyivDay,
+          nowMinutes: now.hours * 60 + now.minutes,
+          force: marketingForce,
+        }).catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          console.error("[cron/reports-daily] Маркетинговий звіт:", message);
+          return { ok: false, skipped: "error", chatId: null, items: [], error: message };
+        })
+      : { ok: true, skipped: "disabled", chatId: null, items: [] };
     const scheduleRaw = await kvRead.getRaw(DAILY_REPORT_SCHEDULE_KEY);
     const schedule =
       parseDailyReportTime(scheduleRaw) ?? parseDailyReportTime(DEFAULT_DAILY_REPORT_TIME);
