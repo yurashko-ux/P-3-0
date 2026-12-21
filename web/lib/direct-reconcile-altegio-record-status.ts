@@ -131,20 +131,47 @@ export type LoadAltegioRecordGroupsOptions = {
   apiTimeoutMs?: number;
 };
 
+// KV-лог records:log — до 10 000 подій (кілька МБ). Раніше його читали заново для КОЖНОГО клієнта
+// (reconcile-visible-records: до 36 разів за запит), що й давало запити Upstash > 10 МБ і тайм-аути.
+// Тепер читаємо раз і тримаємо згруповане в пам'яті інстансу 30 с (паралельні виклики ділять один проміс).
+const KV_GROUPS_CACHE_MS = 30_000;
+let kvGroupsCache: {
+  at: number;
+  promise: Promise<{ groupsByClient: Map<number, any[]>; recordsLogCount: number; webhookLogCount: number; normalizedCount: number }>;
+} | null = null;
+
+function loadKvGroupsByClient() {
+  if (kvGroupsCache && Date.now() - kvGroupsCache.at < KV_GROUPS_CACHE_MS) return kvGroupsCache.promise;
+  const promise = (async () => {
+    const [rawItemsRecords, rawItemsWebhook] = await Promise.all([
+      kvRead.lrange('altegio:records:log', 0, 9999),
+      kvRead.lrange('altegio:webhook:log', 0, 999),
+    ]);
+    const normalizedEvents = normalizeRecordsLogItems([...rawItemsRecords, ...rawItemsWebhook]);
+    return {
+      groupsByClient: groupRecordsByClientDay(normalizedEvents) as Map<number, any[]>,
+      recordsLogCount: rawItemsRecords.length,
+      webhookLogCount: rawItemsWebhook.length,
+      normalizedCount: normalizedEvents.length,
+    };
+  })();
+  kvGroupsCache = { at: Date.now(), promise };
+  // Помилку не кешуємо.
+  promise.catch(() => {
+    if (kvGroupsCache?.promise === promise) kvGroupsCache = null;
+  });
+  return promise;
+}
+
 async function loadKvRecordGroupsForClient(altegioClientId: number): Promise<{
   allGroups: any[];
   recordsLogCount: number;
   webhookLogCount: number;
   normalizedCount: number;
 }> {
-  const rawItemsRecords = await kvRead.lrange('altegio:records:log', 0, 9999);
-  const rawItemsWebhook = await kvRead.lrange('altegio:webhook:log', 0, 999);
-  const recordsLogCount = rawItemsRecords.length;
-  const webhookLogCount = rawItemsWebhook.length;
-  const normalizedEvents = normalizeRecordsLogItems([...rawItemsRecords, ...rawItemsWebhook]);
-  const groupsByClient = groupRecordsByClientDay(normalizedEvents);
+  const { groupsByClient, recordsLogCount, webhookLogCount, normalizedCount } = await loadKvGroupsByClient();
   const allGroups = groupsByClient.get(altegioClientId) || [];
-  return { allGroups, recordsLogCount, webhookLogCount, normalizedCount: normalizedEvents.length };
+  return { allGroups, recordsLogCount, webhookLogCount, normalizedCount };
 }
 
 async function loadApiRecordGroupsForClient(
@@ -221,13 +248,13 @@ export async function loadAltegioRecordGroupsForClient(
 
   const api = await loadApiRecordGroupsForClient(altegioClientId, apiTimeoutMs);
   if (api.allGroups.length > 0) {
-    const kv = await loadKvRecordGroupsForClient(altegioClientId);
+    // Дані з API — KV-лог не читаємо (раніше читали весь лог лише заради лічильників діагностики).
     return {
       allGroups: api.allGroups,
       dataSource: 'api',
       apiConfirmed: true,
-      recordsLogCount: kv.recordsLogCount,
-      webhookLogCount: kv.webhookLogCount,
+      recordsLogCount: 0,
+      webhookLogCount: 0,
       normalizedCount: api.normalizedCount,
     };
   }

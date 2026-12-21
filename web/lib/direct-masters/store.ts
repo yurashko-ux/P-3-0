@@ -52,15 +52,26 @@ function prismaMasterToDirectMaster(dbMaster: any): DirectMaster {
 /**
  * Отримує всіх відповідальних
  */
+// Короткий кеш на інстанс: вебхук Altegio викликає getAllDirectMasters 3+ рази за подію.
+// Скидається при збереженні/видаленні майстра в цьому інстансі; інші інстанси побачать зміну за ≤30 с.
+const MASTERS_CACHE_MS = 30_000;
+let mastersCache: { at: number; masters: DirectMaster[] } | null = null;
+
+export function invalidateDirectMastersCache(): void {
+  mastersCache = null;
+}
+
 export async function getAllDirectMasters(): Promise<DirectMaster[]> {
+  if (mastersCache && Date.now() - mastersCache.at < MASTERS_CACHE_MS) {
+    return mastersCache.masters.map((m) => ({ ...m }));
+  }
   try {
     const dbMasters = await prisma.directMaster.findMany({
       where: { isActive: true },
       orderBy: [{ order: 'asc' }, { name: 'asc' }],
     });
-    console.log(`[direct-masters] Found ${dbMasters.length} active masters in database`);
     const converted = dbMasters.map(prismaMasterToDirectMaster);
-    console.log(`[direct-masters] Successfully converted ${converted.length} masters`);
+    mastersCache = { at: Date.now(), masters: converted.map((m) => ({ ...m })) };
     return converted;
   } catch (err: any) {
     console.error('[direct-masters] Error getting all masters:', err);
@@ -120,6 +131,7 @@ export async function getDirectMasterById(id: string): Promise<DirectMaster | nu
  * Зберігає відповідального (створює або оновлює)
  */
 export async function saveDirectMaster(master: DirectMaster): Promise<DirectMaster> {
+  invalidateDirectMastersCache();
   try {
     // Конвертуємо number в BigInt для Prisma (якщо потрібно)
     let telegramChatIdForDb: bigint | null = null;
@@ -168,6 +180,7 @@ export async function saveDirectMaster(master: DirectMaster): Promise<DirectMast
  * Видаляє відповідального (помічає як неактивного)
  */
 export async function deleteDirectMaster(id: string): Promise<void> {
+  invalidateDirectMastersCache();
   try {
     await prisma.directMaster.update({
       where: { id },

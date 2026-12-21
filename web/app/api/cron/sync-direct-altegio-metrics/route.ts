@@ -1,70 +1,37 @@
 // web/app/api/cron/sync-direct-altegio-metrics/route.ts
-// Щоденний cron: синхронізація phone/visits/spent з Altegio API для всіх Direct клієнтів з altegioClientId
+// Cron (кожні 6 год, з курсором у KV): синхронізація phone/visits/spent з Altegio API для всіх Direct клієнтів з altegioClientId
 
 import { NextRequest, NextResponse } from 'next/server';
 import { getAllDirectClients, saveDirectClient } from '@/lib/direct-store';
 import { fetchAltegioClientMetrics } from '@/lib/altegio/metrics';
 import { saveAltegioMetricsShadow } from '@/lib/direct-client-metrics';
-import { kvWrite } from '@/lib/kv';
+import { kvRead, kvWrite } from '@/lib/kv';
+import { getCronAuthVia, cronAuthDiagnostics, isAuthorizedCron } from '@/lib/cron-auth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+export const maxDuration = 300;
 
-const ADMIN_PASS = process.env.ADMIN_PASS || '';
+// Бюджет часу одного запуску (ліміт функції 300 с) і курсор у KV:
+// кожен запуск продовжує з місця, де зупинився попередній (ротація по всіх клієнтах).
+const TIME_BUDGET_MS = 240_000;
+const CURSOR_KEY = 'direct:cron:sync-direct-altegio-metrics:cursor';
 
 function okCron(req: NextRequest) {
-  // 0) Дозволяємо ручний запуск з адмін-кукою (для діагностики / форс-рану)
-  const adminToken = req.cookies.get('admin_token')?.value || '';
-  if (ADMIN_PASS && adminToken === ADMIN_PASS) return true;
-
-  // 1) Дозволяємо офіційний крон Vercel
-  const isVercelCron = req.headers.get('x-vercel-cron') === '1';
-  if (isVercelCron) return true;
-
-  // 2) Або запит з локальним секретом (на випадок ручного виклику)
-  const urlSecret = req.nextUrl.searchParams.get('secret');
-  const envSecret = process.env.CRON_SECRET || '';
-  if (envSecret && urlSecret && envSecret === urlSecret) return true;
-
-  return false;
+  return isAuthorizedCron(req, { allowAdminCookie: true });
 }
 
 async function runSync(req: NextRequest) {
   
-  // Детальне логування для діагностики автоматичного запуску (видно в Vercel logs)
-  const isVercelCron = req.headers.get('x-vercel-cron') === '1';
-  const hasAdminToken = !!req.cookies.get('admin_token')?.value;
-  const hasSecret = !!req.nextUrl.searchParams.get('secret');
-  const allHeaders: Record<string, string> = {};
-  req.headers.forEach((value, key) => {
-    allHeaders[key] = value;
-  });
-  console.log('[cron/sync-direct-altegio-metrics] 🔍 Перевірка авторизації', {
-    isVercelCron,
-    hasAdminToken,
-    hasSecret,
-    userAgent: req.headers.get('user-agent'),
-    xVercelCron: req.headers.get('x-vercel-cron'),
-    authorization: req.headers.get('authorization'),
-    method: req.method,
-    url: req.url,
-    allHeaders,
-  });
-  
   if (!okCron(req)) {
-    console.error('[cron/sync-direct-altegio-metrics] ❌ Доступ заборонено', {
-      isVercelCron,
-      hasAdminToken,
-      hasSecret,
-    });
+    console.error('[cron/sync-direct-altegio-metrics] ❌ Доступ заборонено', cronAuthDiagnostics(req));
     return NextResponse.json({ ok: false, error: 'forbidden' }, { status: 403 });
   }
 
   // KV heartbeat: зберігаємо факт запуску крону для діагностики (без PII).
   // Якщо KV недоступний — просто пропускаємо.
   try {
-    const isVercelCron = req.headers.get('x-vercel-cron') === '1';
-    const via = isVercelCron ? 'vercel' : 'secret';
+    const via = getCronAuthVia(req, { allowAdminCookie: true }) || 'unknown';
     await kvWrite.setRaw(
       'direct:cron:sync-direct-altegio-metrics:lastRun',
       JSON.stringify({
@@ -84,11 +51,24 @@ async function runSync(req: NextRequest) {
   console.log('[cron/sync-direct-altegio-metrics] Старт', { delayMs, limit });
 
   const allClients = await getAllDirectClients();
-  const targets = allClients.filter((c) => {
-    const id = c.altegioClientId;
-    const n = typeof id === 'number' ? id : typeof id === 'string' ? parseInt(id, 10) : NaN;
-    return !Number.isNaN(n) && n > 0;
-  });
+  const allTargets = allClients
+    .filter((c) => {
+      const id = c.altegioClientId;
+      const n = typeof id === 'number' ? id : typeof id === 'string' ? parseInt(id, 10) : NaN;
+      return !Number.isNaN(n) && n > 0;
+    })
+    .sort((a, b) => String(a.id).localeCompare(String(b.id)));
+
+  // Курсор: id останнього обробленого клієнта. Починаємо з наступного після нього.
+  let cursorId = '';
+  try {
+    const rawCursor = await kvRead.getRaw(CURSOR_KEY);
+    if (typeof rawCursor === 'string') cursorId = rawCursor.replace(/^"|"$/g, '');
+  } catch {}
+  const startIdx = cursorId ? allTargets.findIndex((c) => String(c.id) > cursorId) : 0;
+  const targets = startIdx > 0 ? [...allTargets.slice(startIdx), ...allTargets.slice(0, startIdx)] : allTargets;
+  let lastProcessedId = '';
+  let stoppedByTimeBudget = false;
   
 
   // lastVisitAt більше не оновлюється кроном — тільки вебхук (attendance=1) та ручна синхронізація.
@@ -108,7 +88,12 @@ async function runSync(req: NextRequest) {
     const client = targets[i];
     if (!client.altegioClientId) continue;
     if (limit && processed >= limit) break;
+    if (Date.now() - startedAt > TIME_BUDGET_MS) {
+      stoppedByTimeBudget = true;
+      break;
+    }
     processed++;
+    lastProcessedId = String(client.id);
 
     try {
       
@@ -133,26 +118,6 @@ async function runSync(req: NextRequest) {
       const currentSpentNormalized = client.spent ?? null;
       const currentVisitsNormalized = client.visits ?? null;
       
-      // Детальне логування для діагностики (видно в Vercel logs)
-      console.log('[cron/sync-direct-altegio-metrics] Порівняння значень', {
-        directClientId: client.id,
-        altegioClientId: client.altegioClientId,
-        firstName: client.firstName,
-        lastName: client.lastName,
-        instagramUsername: client.instagramUsername,
-        currentSpent: client.spent,
-        currentSpentNormalized,
-        nextSpent,
-        spentEqual: currentSpentNormalized === nextSpent,
-        spentWillUpdate: nextSpent !== null && currentSpentNormalized !== nextSpent,
-        spentTypes: { current: typeof client.spent, next: typeof nextSpent },
-        currentVisits: client.visits,
-        currentVisitsNormalized,
-        nextVisits,
-        visitsEqual: currentVisitsNormalized === nextVisits,
-        visitsWillUpdate: nextVisits !== null && currentVisitsNormalized !== nextVisits,
-        visitsTypes: { current: typeof client.visits, next: typeof nextVisits },
-      });
 
       const updates: any = {};
       const changedKeys: string[] = [];
@@ -170,18 +135,6 @@ async function runSync(req: NextRequest) {
       // Не “затираємо” на null, якщо ключ не знайдений (щоб не втрачати дані при часткових вибірках).
       if (changedKeys.length === 0) {
         
-        // Детальне логування для пропущених клієнтів (видно в Vercel logs)
-        console.log('[cron/sync-direct-altegio-metrics] ⏭️ Пропущено клієнта - немає змін', {
-          directClientId: client.id,
-          altegioClientId: client.altegioClientId,
-          firstName: client.firstName,
-          lastName: client.lastName,
-          instagramUsername: client.instagramUsername,
-          currentSpent: client.spent,
-          nextSpent,
-          currentVisits: client.visits,
-          nextVisits,
-        });
         
         // Зберігаємо деталі про пропущених клієнтів для response (тільки перші 50)
         if (skippedDetails.length < 50) {
@@ -241,8 +194,15 @@ async function runSync(req: NextRequest) {
     }
   }
 
+  // Зберігаємо курсор; якщо пройшли всіх — починаємо наступного разу спочатку.
+  try {
+    const finishedFullCycle = !stoppedByTimeBudget && !(limit && processed >= limit);
+    await kvWrite.setRaw(CURSOR_KEY, finishedFullCycle ? '' : lastProcessedId);
+  } catch {}
+
   const ms = Date.now() - startedAt;
   console.log('[cron/sync-direct-altegio-metrics] ✅ Готово', {
+    stoppedByTimeBudget,
     totalClients: allClients.length,
     targets: targets.length,
     processed,
@@ -255,8 +215,7 @@ async function runSync(req: NextRequest) {
   });
 
   try {
-    const isVercelCron = req.headers.get('x-vercel-cron') === '1';
-    const via = isVercelCron ? 'vercel' : 'secret';
+    const via = getCronAuthVia(req, { allowAdminCookie: true }) || 'unknown';
     await kvWrite.setRaw(
       'direct:cron:sync-direct-altegio-metrics:lastRun',
       JSON.stringify({
@@ -298,48 +257,9 @@ async function runSync(req: NextRequest) {
 }
 
 export async function GET(req: NextRequest) {
-  // Логуємо ВСІ запити (навіть неавторизовані) для діагностики
-  const allHeaders: Record<string, string> = {};
-  req.headers.forEach((value, key) => {
-    allHeaders[key] = value;
-  });
-  const isVercelCron = req.headers.get('x-vercel-cron') === '1';
-  
-  console.log('[cron/sync-direct-altegio-metrics] 📥 GET request received (ALL REQUESTS)', {
-    url: req.url,
-    method: 'GET',
-    isVercelCron,
-    xVercelCron: req.headers.get('x-vercel-cron'),
-    userAgent: req.headers.get('user-agent'),
-    authorization: req.headers.get('authorization'),
-    timestamp: new Date().toISOString(),
-    allHeaders,
-  });
-  
-  
   return runSync(req);
 }
 
 export async function POST(req: NextRequest) {
-  // Логуємо ВСІ запити (навіть неавторизовані) для діагностики
-  const allHeaders: Record<string, string> = {};
-  req.headers.forEach((value, key) => {
-    allHeaders[key] = value;
-  });
-  const isVercelCron = req.headers.get('x-vercel-cron') === '1';
-  
-  console.log('[cron/sync-direct-altegio-metrics] 📥 POST request received (ALL REQUESTS)', {
-    url: req.url,
-    method: 'POST',
-    isVercelCron,
-    xVercelCron: req.headers.get('x-vercel-cron'),
-    userAgent: req.headers.get('user-agent'),
-    authorization: req.headers.get('authorization'),
-    timestamp: new Date().toISOString(),
-    allHeaders,
-  });
-  
-  
   return runSync(req);
 }
-

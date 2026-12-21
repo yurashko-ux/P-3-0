@@ -1598,31 +1598,22 @@ export async function POST(req: NextRequest) {
                 const allStatuses = await getAllDirectStatuses();
                 // Клієнт з Altegio (record) — статус "Клієнт"
                 const statusIdForNew = 'client';
-                const existingDirectClients = await getAllDirectClients();
-                const existingInstagramMap = new Map<string, string>();
-                const existingAltegioIdMap = new Map<number, string>();
-                
-                for (const dc of existingDirectClients) {
-                  const normalized = normalizeInstagram(dc.instagramUsername);
-                  if (normalized) {
-                    existingInstagramMap.set(normalized, dc.id);
-                  }
-                  if (dc.altegioClientId) {
-                    existingAltegioIdMap.set(dc.altegioClientId, dc.id);
-                  }
+                // Точкові запити замість getAllDirectClients() (SELECT * по всій базі на кожен вебхук).
+                const { getDirectClientByInstagram, getDirectClientByAltegioId } = await import('@/lib/direct-store');
+                let matchedClient = await getDirectClientByInstagram(normalizedInstagram);
+                if (!matchedClient && client.id) {
+                  const altegioIdNum = parseInt(String(client.id), 10);
+                  if (Number.isFinite(altegioIdNum)) matchedClient = await getDirectClientByAltegioId(altegioIdNum);
                 }
                 
                 const nameParts = (client.name || client.display_name || '').trim().split(/\s+/);
                 const firstName = nameParts[0] || undefined;
                 const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : undefined;
                 
-                let existingClientId = existingInstagramMap.get(normalizedInstagram);
-                if (!existingClientId && client.id) {
-                  existingClientId = existingAltegioIdMap.get(parseInt(String(client.id), 10));
-                }
+                const existingClientId = matchedClient?.id;
                 
                 if (existingClientId) {
-                  const existingClient = existingDirectClients.find((c) => c.id === existingClientId);
+                  const existingClient = matchedClient;
                   if (existingClient) {
                     // Оновлюємо дату запису з data.datetime, якщо вона є
                     // ВАЖЛИВО: встановлюємо paidServiceDate ТІЛЬКИ для платних послуг (НЕ консультацій)
@@ -2132,7 +2123,6 @@ export async function POST(req: NextRequest) {
         // Створюємо нагадування, якщо клієнт прийшов (attendance 1 або 2)
         if (data.attendance === 1 || data.attendance === 2 || data.visit_attendance === 1 || data.visit_attendance === 2) {
           try {
-            const { getAllDirectClients } = await import('@/lib/direct-store');
             const { saveDirectReminder, getAllDirectReminders } = await import('@/lib/direct-reminders/store');
             const { calculateReminderDate, generateReminderId } = await import('@/lib/direct-reminders/utils');
             
@@ -2140,8 +2130,9 @@ export async function POST(req: NextRequest) {
             const visitDateTime = data.datetime;
             
             if (clientId && visitDateTime) {
-              const directClients = await getAllDirectClients();
-              const directClient = directClients.find(c => c.altegioClientId === clientId);
+              // Точковий запит замість getAllDirectClients() на кожен вебхук.
+              const { getDirectClientByAltegioId } = await import('@/lib/direct-store');
+              const directClient = await getDirectClientByAltegioId(clientId);
               
               if (directClient) {
                 // Обчислюємо дату нагадування: 2 доби після візиту о 12:00 Київського часу

@@ -18,20 +18,73 @@ export type SheetGrid = {
 
 let cachedToken: { accessToken: string; expiresAt: number } | null = null;
 
+// Результат розбору кешуємо на інстанс: env не змінюється під час роботи функції,
+// а повторний розбір щохвилини лише спамить логи однаковою помилкою.
+let serviceAccountCache: { raw: string; account: ServiceAccount | null } | null = null;
+let parseErrorLogged = false;
+
+/** Кандидати для JSON.parse: значення часто псується при копіюванні в Vercel env. */
+function serviceAccountCandidates(raw: string): string[] {
+  const out: string[] = [];
+  let v = raw.trim().replace(/^\uFEFF/, '');
+  // Скопійовано разом з назвою змінної: GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON={...}
+  v = v.replace(/^GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON\s*=\s*/, '');
+  // Обгорнуто в одинарні лапки (як у .env)
+  if (v.length > 1 && v.startsWith("'") && v.endsWith("'")) v = v.slice(1, -1).trim();
+  out.push(v);
+  // Без зовнішніх фігурних дужок: "type": "service_account", ...
+  if (!v.startsWith('{') && /^"[A-Za-z_]+"\s*:/.test(v)) out.push(`{${v.replace(/,\s*$/, '')}}`);
+  // Base64 від усього JSON
+  if (/^[A-Za-z0-9+/=_\s-]+$/.test(v) && v.length > 100) {
+    try {
+      out.push(Buffer.from(v.replace(/\s+/g, ''), 'base64').toString('utf8').trim());
+    } catch {}
+  }
+  return out;
+}
+
+function parseServiceAccount(raw: string): ServiceAccount | null {
+  let lastErr: unknown = null;
+  for (const candidate of serviceAccountCandidates(raw)) {
+    try {
+      let parsed: unknown = JSON.parse(candidate);
+      // JSON, двічі закодований як рядок: "{\"type\": ...}"
+      if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+      const acc = parsed as Partial<ServiceAccount> | null;
+      if (!acc || typeof acc !== 'object' || !acc.client_email || !acc.private_key) {
+        lastErr = new Error('JSON без client_email або private_key');
+        continue;
+      }
+      return {
+        client_email: acc.client_email,
+        private_key: acc.private_key.replace(/\\n/g, '\n'),
+      };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (!parseErrorLogged) {
+    parseErrorLogged = true;
+    // Вміст ключа не логуємо — лише форму значення для діагностики.
+    const v = raw.trim();
+    console.error('[google-sheets] Не вдалося розібрати GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON (звіт у Google Sheets пропущено)', {
+      error: lastErr instanceof Error ? lastErr.message : String(lastErr),
+      length: v.length,
+      startsWithBrace: v.startsWith('{'),
+      endsWithBrace: v.endsWith('}'),
+      hint: 'Вставте в змінну весь вміст JSON-файлу ключа сервісного акаунта, від { до }, без лапок навколо.',
+    });
+  }
+  return null;
+}
+
 function loadServiceAccount(): ServiceAccount | null {
   const raw = process.env.GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON?.trim();
   if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as ServiceAccount;
-    if (!parsed.client_email || !parsed.private_key) return null;
-    return {
-      client_email: parsed.client_email,
-      private_key: parsed.private_key.replace(/\\n/g, '\n'),
-    };
-  } catch (err) {
-    console.error('[google-sheets] Не вдалося розібрати GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON:', err);
-    return null;
-  }
+  if (serviceAccountCache && serviceAccountCache.raw === raw) return serviceAccountCache.account;
+  const account = parseServiceAccount(raw);
+  serviceAccountCache = { raw, account };
+  return account;
 }
 
 export function googleSheetsConfigured(): boolean {

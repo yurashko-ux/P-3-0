@@ -6,11 +6,54 @@ import {
 } from "@/lib/altegio/client-deposits";
 import type { DepositBalanceAccount } from "@/lib/altegio/deposit-balance-lookup";
 import { prisma } from "@/lib/prisma";
+import { runWithAltegioDeadline } from "@/lib/altegio/client";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 /** Повний обхід deposits/company по клієнтах (clients/search без balance) може зайняти кілька хвилин. */
 export const maxDuration = 300;
+
+/**
+ * Бюджет живого обходу Altegio. Altegio обмежує частоту (429 з паузою ~60 с), і повний обхід
+ * deposits/company регулярно не вкладався у 300 с. Якщо не встигаємо — віддаємо нічний знімок
+ * (cron sync-client-deposits-snapshot, таблиця client_deposit_accounts), а не тайм-аут.
+ */
+const LIVE_BUDGET_MS = 200_000;
+
+type DepositsResult = Awaited<ReturnType<typeof fetchChainClientDeposits>>;
+
+async function loadSnapshotDeposits(): Promise<{
+  deposits: AltegioClientDeposit[];
+  snapshotAt: string | null;
+}> {
+  const rows = await prisma.clientDepositAccount.findMany({
+    where: { altegioDepositId: { not: null }, altegioBalance: { gt: 0 } },
+    select: {
+      altegioDepositId: true,
+      altegioClientId: true,
+      title: true,
+      altegioBalance: true,
+      altegioBalanceAt: true,
+      blocked: true,
+      directClient: { select: { firstName: true, lastName: true, phone: true } },
+    },
+  });
+  let snapshotAt: Date | null = null;
+  const deposits = rows.map((row) => {
+    if (row.altegioBalanceAt && (!snapshotAt || row.altegioBalanceAt > snapshotAt)) snapshotAt = row.altegioBalanceAt;
+    const name = [row.directClient?.firstName, row.directClient?.lastName].filter(Boolean).join(" ").trim();
+    return {
+      depositId: row.altegioDepositId as number,
+      clientId: row.altegioClientId,
+      clientName: name || null,
+      clientPhone: row.directClient?.phone ?? null,
+      depositTypeTitle: row.title,
+      balance: row.altegioBalance ?? 0,
+      blocked: row.blocked,
+    } as unknown as AltegioClientDeposit;
+  });
+  return { deposits, snapshotAt: snapshotAt ? (snapshotAt as Date).toISOString() : null };
+}
 
 function mapDepositAccount(item: AltegioClientDeposit) {
   return {
@@ -111,12 +154,36 @@ export async function GET(req: NextRequest) {
   if (auth instanceof NextResponse) return auth;
 
   try {
-    const result = await fetchChainClientDeposits({
-      balanceFrom: 0.01,
-      limitPerPage: 100,
-      maxPages: 80,
-      maxClientsToScan: 5000,
-    });
+    const startedAt = Date.now();
+    let result: DepositsResult & { snapshotAt?: string | null };
+    let liveError: string | null = null;
+    try {
+      result = await runWithAltegioDeadline(LIVE_BUDGET_MS, () =>
+        fetchChainClientDeposits({
+          balanceFrom: 0.01,
+          limitPerPage: 100,
+          maxPages: 80,
+          maxClientsToScan: 5000,
+        }),
+      );
+      // Помилки окремих клієнтів обхід ковтає, тож після дедлайну він «завершується» з неповним списком.
+      if (Date.now() - startedAt >= LIVE_BUDGET_MS - 1000) {
+        throw new Error("живий обхід Altegio не вклався в бюджет часу (rate limit)");
+      }
+    } catch (error) {
+      liveError = error instanceof Error ? error.message : String(error);
+      const snapshot = await loadSnapshotDeposits();
+      console.warn("[payment-reconciliation/incoming/deposit-tab-data] Altegio не встиг — показуємо нічний знімок", {
+        liveError,
+        accounts: snapshot.deposits.length,
+        snapshotAt: snapshot.snapshotAt,
+      });
+      result = {
+        deposits: snapshot.deposits,
+        source: "snapshot",
+        snapshotAt: snapshot.snapshotAt,
+      } as unknown as DepositsResult & { snapshotAt?: string | null };
+    }
 
     const baseAccounts = result.deposits
       .filter((item) => item.balance > 0)
@@ -159,6 +226,8 @@ export async function GET(req: NextRequest) {
         pagesFetched: result.pagesFetched ?? null,
         clientsChecked: result.clientsChecked ?? null,
         clientsWithAccounts: result.clientsWithAccounts ?? null,
+        snapshotAt: result.snapshotAt ?? null,
+        liveError,
       },
     });
   } catch (error) {

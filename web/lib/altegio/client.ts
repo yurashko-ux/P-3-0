@@ -2,6 +2,7 @@
 // Базовий HTTP-клієнт для Alteg.io API з retry логікою та rate limiting
 // Детальні логи (URL, заголовки) виводяться тільки при DEBUG_ALTEGIO=1
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { altegioUrl, altegioHeaders, ALTEGIO_ENV } from "./env";
 
 const DEBUG_ALTEGIO = process.env.DEBUG_ALTEGIO === '1' || process.env.DEBUG_ALTEGIO === 'true';
@@ -17,12 +18,14 @@ export class AltegioHttpError extends Error {
   readonly status: number;
   readonly responseBody: string;
   readonly retryAfter: string | null;
+  readonly statusText: string;
 
   constructor(status: number, statusText: string, body: string, retryAfter: string | null) {
     const prefix = `Altegio ${status} ${statusText}`.trim();
     super(body ? `${prefix}: ${body}` : prefix);
     this.name = "AltegioHttpError";
     this.status = status;
+    this.statusText = statusText;
     this.responseBody = body;
     this.retryAfter = retryAfter;
   }
@@ -50,6 +53,42 @@ export function formatAltegioNetworkFailure(err: unknown): string {
     chunks.push(`syscall: ${errno.code}`);
   }
   return chunks.filter(Boolean).join(" · ");
+}
+
+// ── Дедлайн і спільний rate-limit бар'єр ───────────────────────────────────
+// Altegio на 429 просить чекати ~60 с. Раніше кожен паралельний запит окремо спав 60 с і
+// повторював до 5 разів — функції з лімітом 300 с (deposit-tab-data, reconcile-visible-records,
+// cron фінансів) так і вмирали по тайм-ауту. Тепер:
+//  1) після 429 інші запити цього інстансу чекають той самий проміжок, а не б'ють API ще раз;
+//  2) маршрут може задати дедлайн (runWithAltegioDeadline) — якщо очікування за нього вийде,
+//     altegioFetch одразу кидає AltegioHttpError, і маршрут віддає часткову відповідь/помилку.
+const altegioDeadlineStore = new AsyncLocalStorage<{ deadline: number }>();
+let altegioRateLimitedUntil = 0;
+
+/** Виконати fn з дедлайном для всіх викликів altegioFetch усередині (включно з вкладеними). */
+export function runWithAltegioDeadline<T>(budgetMs: number, fn: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + Math.max(0, budgetMs);
+  const outer = altegioDeadlineStore.getStore();
+  // Вкладений дедлайн не може бути пізнішим за зовнішній.
+  return altegioDeadlineStore.run({ deadline: outer ? Math.min(outer.deadline, deadline) : deadline }, fn);
+}
+
+function altegioRemainingMs(): number {
+  const store = altegioDeadlineStore.getStore();
+  return store ? store.deadline - Date.now() : Infinity;
+}
+
+export function isAltegioDeadlineError(err: unknown): boolean {
+  return err instanceof AltegioHttpError && err.statusText === "Deadline";
+}
+
+async function waitForAltegioRateLimit(path: string): Promise<void> {
+  const waitMs = altegioRateLimitedUntil - Date.now();
+  if (waitMs <= 0) return;
+  if (waitMs > altegioRemainingMs() - 1000) {
+    throw new AltegioHttpError(429, "Deadline", `rate limit ще ${Math.ceil(waitMs / 1000)} с, дедлайн запиту раніше (${path.slice(0, 60)})`, null);
+  }
+  await new Promise((resolve) => setTimeout(resolve, waitMs));
 }
 
 /**
@@ -130,6 +169,12 @@ export async function altegioFetch<T = any>(
       if (attempt > 0) {
         await new Promise(resolve => setTimeout(resolve, delay * attempt));
       }
+      await waitForAltegioRateLimit(path);
+      const remaining = altegioRemainingMs();
+      if (remaining <= 500) {
+        throw new AltegioHttpError(0, "Deadline", `дедлайн запиту вичерпано (${path.slice(0, 60)})`, null);
+      }
+      const effectiveTimeoutMs = Number.isFinite(remaining) ? Math.min(timeoutMs || remaining, remaining - 250) : timeoutMs;
 
       if (DEBUG_ALTEGIO) {
         console.log('[altegio/client] Making request:', {
@@ -154,10 +199,10 @@ export async function altegioFetch<T = any>(
       }
 
       const controller = new AbortController();
-      if (timeoutMs > 0) {
+      if (effectiveTimeoutMs > 0) {
         timeoutId = setTimeout(() => {
-          controller.abort(new Error(`Altegio request timeout after ${timeoutMs}ms`));
-        }, timeoutMs);
+          controller.abort(new Error(`Altegio request timeout after ${effectiveTimeoutMs}ms`));
+        }, effectiveTimeoutMs);
       }
 
       if (options.signal) {
@@ -179,10 +224,21 @@ export async function altegioFetch<T = any>(
       // Обробка rate limiting (429 Too Many Requests)
       if (response.status === 429) {
         const retryAfter = response.headers.get('Retry-After');
-        const waitTime = retryAfter ? parseInt(retryAfter, 10) * 1000 : 5000;
-        console.warn(`[altegio] Rate limited, waiting ${waitTime}ms`);
-        await new Promise(resolve => setTimeout(resolve, waitTime));
-        continue; // Повторюємо спробу
+        const parsedRetry = retryAfter ? parseInt(retryAfter, 10) * 1000 : NaN;
+        const waitTime = Number.isFinite(parsedRetry) && parsedRetry > 0 ? parsedRetry : 5000;
+        const firstToNotice = altegioRateLimitedUntil < Date.now();
+        altegioRateLimitedUntil = Math.max(altegioRateLimitedUntil, Date.now() + waitTime);
+        if (attempt >= retries || waitTime > altegioRemainingMs() - 1000) {
+          throw new AltegioHttpError(
+            429,
+            attempt >= retries ? "Too Many Requests" : "Deadline",
+            `rate limit Altegio (${Math.ceil(waitTime / 1000)} с)`,
+            retryAfter,
+          );
+        }
+        // Один рядок на інстанс замість рядка від кожного паралельного запиту.
+        if (firstToNotice) console.warn(`[altegio] Rate limited, waiting ${waitTime}ms`);
+        continue; // waitForAltegioRateLimit на наступній спробі дочекається бар'єру
       }
 
       if (!response.ok) {
@@ -225,6 +281,7 @@ export async function altegioFetch<T = any>(
 
       if (err instanceof AltegioHttpError) {
         lastError = err;
+        if (err.statusText === "Deadline") throw err;
         if (attempt < retries && (err.status >= 500 || err.status === 429)) {
           continue;
         }

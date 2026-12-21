@@ -33,7 +33,7 @@
     },
     {
       "path": "/api/cron/sync-direct-altegio-metrics",
-      "schedule": "0 * * * *"
+      "schedule": "45 */6 * * *"
     },
     {
       "path": "/api/cron/recompute-client-metrics",
