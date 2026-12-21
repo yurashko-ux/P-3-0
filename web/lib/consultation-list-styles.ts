@@ -184,7 +184,10 @@ export type ConsultationTableRow =
   | { type: "day-separator"; kyivDay: string; label: string; isToday: boolean }
   | { type: "client"; kyivDay: string; clientId: string; rowKey: string };
 
-/** Групує по днях (consultationBookingDate або firstContactDate), від новіших до старіших. */
+/**
+ * Групує по днях (consultationBookingDate або firstContactDate).
+ * Угорі майбутні дні від найближчого (10.11 вище за 11.11), далі сьогодні й минулі — від новіших до старіших.
+ */
 export function buildConsultationTableRows(
   clients: Array<{
     id: string;
@@ -200,6 +203,11 @@ export function buildConsultationTableRows(
     const sb = getConsultationListSortIso(b);
     const da = kyivDayFromISO(sa) || "";
     const db = kyivDayFromISO(sb) || "";
+    const fa = da > todayKyiv;
+    const fb = db > todayKyiv;
+    if (fa !== fb) return fa ? -1 : 1;
+    // Майбутні — за зростанням (найближча консультація першою).
+    if (fa) return da !== db ? da.localeCompare(db) : sa.localeCompare(sb);
     if (da !== db) return db.localeCompare(da);
     return sb.localeCompare(sa);
   });

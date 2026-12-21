@@ -1,6 +1,8 @@
 // Недавні Direct з Instagram: показати вхідні і вихідні, дописати в історію лише нові.
 // Повідомлення, які вже є з ManyChat (той самий текст і час), не дублюємо.
 // Токен і page access token у відповідь і в логи не потрапляють. Нічого не надсилаємо.
+// Разове відновлення після простою: POST з тілом { lookbackDays, conversationLimit, messageLimit, dryRun }.
+// dryRun — лише показати, яких лідів бракує, нічого не записуючи.
 
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth-rbac";
@@ -18,7 +20,7 @@ import {
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const GRAPH = "https://graph.facebook.com/v21.0";
 /** Свіжі діалоги зі стрічки (не роздувати — інакше превʼю забивається старою перепискою). */
@@ -27,7 +29,42 @@ const CONVERSATION_LIMIT = 5;
 const MESSAGE_LIMIT = 8;
 const PREVIEW_LIMIT = 20;
 const LOOKBACK_DAYS = 3;
-const LOOKBACK_MS = LOOKBACK_DAYS * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Межі для разового відновлення (тіло запиту), щоб не впертись у ліміти Meta і maxDuration. */
+const MAX_LOOKBACK_DAYS = 14;
+const MAX_CONVERSATION_LIMIT = 200;
+const MAX_MESSAGE_LIMIT = 25;
+/** Сторінка списку діалогів у режимі відновлення. */
+const BACKFILL_PAGE_SIZE = 25;
+
+type RecentOptions = {
+  lookbackDays: number;
+  conversationLimit: number;
+  messageLimit: number;
+  dryRun: boolean;
+};
+
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
+async function readOptions(req: NextRequest): Promise<RecentOptions> {
+  let body: Record<string, unknown> = {};
+  try {
+    const raw = await req.text();
+    body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  } catch {
+    body = {};
+  }
+  return {
+    lookbackDays: clampInt(body.lookbackDays, LOOKBACK_DAYS, 1, MAX_LOOKBACK_DAYS),
+    conversationLimit: clampInt(body.conversationLimit, CONVERSATION_LIMIT, 1, MAX_CONVERSATION_LIMIT),
+    messageLimit: clampInt(body.messageLimit, MESSAGE_LIMIT, 1, MAX_MESSAGE_LIMIT),
+    dryRun: body.dryRun === true,
+  };
+}
 const DEDUP_WINDOW_MS = 30 * 60 * 1000;
 /** Додатково тягнемо діалоги лідів без жодного вхідного (після простою залишились лише echo). */
 const ORPHAN_OUTGOING_LIMIT = 8;
@@ -149,6 +186,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
+  const options = await readOptions(req);
   const userToken = (process.env.INSTAGRAM_ACCESS_TOKEN || "").trim();
   const pageId = (process.env.INSTAGRAM_PAGE_ID || "").trim();
   if (!userToken || !pageId) {
@@ -161,7 +199,9 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const since = new Date(Date.now() - LOOKBACK_MS);
+    const since = new Date(Date.now() - options.lookbackDays * DAY_MS);
+    const backfill = options.conversationLimit > CONVERSATION_LIMIT;
+    console.log("[instagram-recent] Старт", { ...options, backfill, since: since.toISOString() });
     const attempts: Attempt[] = [];
     const accounts = await graphGet("me/accounts", userToken, {
       fields: "id,name,instagram_business_account{id,username}",
@@ -246,8 +286,41 @@ export async function POST(req: NextRequest) {
     }
 
     const threads: Conversation[] = [];
+    if (backfill) {
+      // Відновлення: діалоги сторінками по 25 (від свіжих), доки updated_time не вийде за вікно.
+      let after = "";
+      while (threads.length < options.conversationLimit) {
+        const listed = await graphGet(`${pageId}/conversations`, pageToken, {
+          platform: "instagram",
+          fields: "id,updated_time",
+          limit: String(BACKFILL_PAGE_SIZE),
+          ...(after ? { after } : {}),
+        });
+        if (graphFailed(listed)) {
+          attempts.push({ step: `діалоги (після ${threads.length})`, code: listed.code, message: listed.message });
+          console.warn("[instagram-recent] Сторінка діалогів не вдалась", listed.code, listed.message);
+          break;
+        }
+        const rows = Array.isArray(listed.data.data) ? (listed.data.data as Conversation[]) : [];
+        let reachedOld = false;
+        for (const row of rows) {
+          if (!row?.id) continue;
+          const updated = row.updated_time ? new Date(row.updated_time) : null;
+          if (updated && !Number.isNaN(updated.getTime()) && updated.getTime() < since.getTime()) {
+            reachedOld = true;
+            break;
+          }
+          threads.push({ id: String(row.id) });
+          if (threads.length >= options.conversationLimit) break;
+        }
+        const paging = listed.data.paging as { cursors?: { after?: string } } | undefined;
+        after = paging?.cursors?.after || "";
+        if (reachedOld || !after || rows.length === 0) break;
+      }
+      console.log("[instagram-recent] Діалогів у вікні відновлення", threads.length);
+    }
     let pageResult: GraphResult = firstPage;
-    for (let i = 0; i < CONVERSATION_LIMIT; i += 1) {
+    for (let i = 0; !backfill && i < CONVERSATION_LIMIT; i += 1) {
       if (graphFailed(pageResult)) break;
       const rows = Array.isArray(pageResult.data.data) ? (pageResult.data.data as Conversation[]) : [];
       const row = rows[0];
@@ -350,7 +423,7 @@ export async function POST(req: NextRequest) {
       for (const fields of messageFieldSets) {
         const fetched = await graphGet(`${thread.id}/messages`, pageToken, {
           fields,
-          limit: String(MESSAGE_LIMIT),
+          limit: String(options.messageLimit),
         });
         if (graphFailed(fetched)) {
           listedMessages = fetched;
@@ -386,7 +459,7 @@ export async function POST(req: NextRequest) {
       const detail = attempts.map((attempt) => `${attempt.step}: ${attempt.message}`).join("\n");
       return NextResponse.json({
         ok: false,
-        error: `Діалоги є, але повідомлення за ${LOOKBACK_DAYS} дні Meta не віддала.\n${detail}`,
+        error: `Діалоги є, але повідомлення за ${options.lookbackDays} дн. Meta не віддала.\n${detail}`,
         attempts,
         metaCode: attempts[attempts.length - 1]?.code ?? null,
       });
@@ -463,6 +536,50 @@ export async function POST(req: NextRequest) {
         .map((item) => (item.username ? normalizeInstagram(item.username) : null))
         .filter(Boolean),
     )] as string[];
+
+    if (options.dryRun) {
+      // Перегляд: хто з діалогів ще не має картки і коли написав уперше. Нічого не записуємо.
+      const known = usernames.length
+        ? await prisma.directClient.findMany({
+            where: { instagramUsername: { in: usernames } },
+            select: { instagramUsername: true },
+          })
+        : [];
+      const knownSet = new Set(known.map((row) => row.instagramUsername));
+      const missing = usernames
+        .filter((username) => !knownSet.has(username))
+        .map((username) => {
+          const mine = pulled.filter((item) => normalizeInstagram(item.username || "") === username);
+          const firstIncoming = mine
+            .filter((item) => item.direction === "incoming")
+            .sort((a, b) => a.at.getTime() - b.at.getTime())[0];
+          return {
+            username,
+            firstIncoming: firstIncoming ? kyivStamp(firstIncoming.at) : null,
+            text: firstIncoming ? firstIncoming.text.slice(0, 120) : null,
+            // Без вхідного — лише наші повідомлення: картка для Переписок, не лід.
+            wouldBeLead: Boolean(firstIncoming),
+          };
+        });
+      console.log("[instagram-recent] Перегляд відновлення", {
+        threads: recentThreads.length,
+        messages: pulled.length,
+        usernames: usernames.length,
+        missing: missing.length,
+        missingLeads: missing.filter((row) => row.wouldBeLead).length,
+      });
+      return NextResponse.json({
+        ok: true,
+        dryRun: true,
+        lookbackDays: options.lookbackDays,
+        conversations: recentThreads.length,
+        messages: pulled.length,
+        usernames: usernames.length,
+        missingLeads: missing.filter((row) => row.wouldBeLead).length,
+        missing,
+        attempts,
+      });
+    }
 
     // Якщо після даунтайму Vercel вебхук не створив лід — створюємо з Graph (кнопка #6).
     let createdLeads = 0;
@@ -737,7 +854,7 @@ export async function POST(req: NextRequest) {
       instagramUsername: igUsername || null,
       conversations: recentThreads.length,
       messages: pulled.length,
-      lookbackDays: LOOKBACK_DAYS,
+      lookbackDays: options.lookbackDays,
       incoming,
       outgoing,
       saved,
