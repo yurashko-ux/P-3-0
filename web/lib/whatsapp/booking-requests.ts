@@ -22,8 +22,15 @@ const SERVICE_MINUTES: Array<[RegExp, number]> = [
   [/consultation/i, 30],
 ];
 
-function minutesForService(service: string): number {
+function minutesForOne(service: string): number {
   return SERVICE_MINUTES.find(([re]) => re.test(service))?.[1] ?? 120;
+}
+
+/** Кілька послуг бот пише через « + » — тривалість сумуємо, але не довше робочого дня салону (10 год). */
+function minutesForService(service: string): number {
+  const parts = service.split(" + ").map((x) => x.trim()).filter(Boolean);
+  const total = (parts.length ? parts : [service]).reduce((sum, part) => sum + minutesForOne(part), 0);
+  return Math.min(total, 600);
 }
 
 /** "2026-12-27" + "12:30" (Київ) → момент часу. */

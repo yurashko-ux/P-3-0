@@ -23,6 +23,13 @@ export const BUTTON_ADMIN = "admin";
 const BUTTON_PICK_TIME = "bk:time";
 const BUTTON_CONFIRM = "bk:confirm";
 const BUTTON_SKIP_PHOTO = "bk:skip";
+// Кілька послуг: список WhatsApp дозволяє обрати лише один рядок, тож після кожного вибору — «додати ще» або «далі»
+const BUTTON_ADD_SERVICE = "bk:add";
+const BUTTON_SERVICES_DONE = "bk:next";
+/** Кілька послуг зберігаємо одним рядком через « + » (так їх бачать Telegram, журнал і підтвердження). */
+export const SERVICE_SEPARATOR = " + ";
+const MAX_SERVICES = 3;
+const servicesOf = (state: BookingState | null) => (state?.service ? state.service.split(SERVICE_SEPARATOR) : []);
 // Кнопка не відкриває камеру (WhatsApp не дозволяє) — у відповідь бот показує, де камера в полі вводу
 const BUTTON_TAKE_PHOTO = "bk:photo";
 
@@ -241,24 +248,52 @@ async function askService(io: BookingIO, restart = false) {
   if (restart) await io.clearPhotos();
   await io.saveState(fresh());
   await io.sendList(
-    "Step 1 of 3 — which service are you interested in?",
+    "Step 1 of 3 — which service are you interested in?\nYou can choose several, one by one.",
     "Choose service",
     BOOKING_SERVICES.map((s) => ({ id: `svc:${s.id}`, title: s.label, description: s.hint })),
   );
 }
 
+/** Ще одна послуга до вже обраних — список без них. */
+async function askMoreServices(io: BookingIO, state: BookingState) {
+  const chosen = servicesOf(state);
+  await io.saveState({ ...state, step: "service", updatedAt: new Date().toISOString() });
+  await io.sendList(
+    `Selected: ${chosen.join(SERVICE_SEPARATOR)}\nWhich service would you like to add?`,
+    "Add service",
+    BOOKING_SERVICES.filter((s) => !chosen.includes(s.label)).map((s) => ({ id: `svc:${s.id}`, title: s.label, description: s.hint })),
+  );
+}
+
+/** Після вибору послуги: додати ще одну або перейти до фото. */
+async function askAddOrNext(io: BookingIO, state: BookingState) {
+  const chosen = servicesOf(state);
+  await io.saveState({ ...state, step: "service", updatedAt: new Date().toISOString() });
+  const canAdd = chosen.length < MAX_SERVICES && chosen.length < BOOKING_SERVICES.length;
+  await io.sendButtons(
+    `Selected: ${chosen.join(SERVICE_SEPARATOR)} ✓\n\n` +
+      (canAdd ? "Would you like to add another service?" : "Great — let's continue."),
+    [
+      ...(canAdd ? [{ id: BUTTON_ADD_SERVICE, title: "➕ Add service" }] : []),
+      { id: BUTTON_SERVICES_DONE, title: "Next →" },
+      { id: BUTTON_ADMIN, title: "Admin" },
+    ],
+  );
+}
+
 async function askPhoto(io: BookingIO, state: BookingState) {
+  const praise = servicesOf(state).length > 1 ? "great choices!" : "great choice!";
   await io.saveState({ ...state, step: "photo", updatedAt: new Date().toISOString() });
   if ((await io.getPhotos()).length) {
     // Фото вже надіслали раніше — одразу пропонуємо обрати час
-    await io.sendButtons(`${state.service} — great choice! We already have your photos 👍`, [
+    await io.sendButtons(`${state.service} — ${praise} We already have your photos 👍`, [
       { id: BUTTON_PICK_TIME, title: "Pick a time" },
       { id: BUTTON_ADMIN, title: "Admin" },
     ]);
     return;
   }
   await io.sendButtons(
-    `${state.service} — great choice!\n\n` +
+    `${state.service} — ${praise}\n\n` +
       "Step 2 of 3 — send 1–3 photos of your hair and we'll tell you the price:\n" +
       "• daylight, no filters\n• hair loose, from the back\n• a photo of the look you like, if you have one\n\n" +
       "📷 Tap the camera icon next to the message field to take a photo.\n" +
@@ -359,10 +394,25 @@ export async function handleBookingMessage(
     return null;
   }
 
-  // Вибір послуги можна змінити на будь-якому кроці, тапнувши старий список
+  // На кроці послуг вибір додається до списку; на пізніших кроках тап по старому списку замінює послуги
   if (msg.listId?.startsWith("svc:")) {
     const svc = BOOKING_SERVICES.find((s) => `svc:${s.id}` === msg.listId);
-    if (svc) await askPhoto(io, { ...state, service: svc.label });
+    if (!svc) return null;
+    const chosen = state.step === "service" ? servicesOf(state) : [];
+    if (!chosen.includes(svc.label) && chosen.length < MAX_SERVICES) chosen.push(svc.label);
+    await askAddOrNext(io, { ...state, service: chosen.join(SERVICE_SEPARATOR) || svc.label });
+    return null;
+  }
+
+  if (msg.buttonId === BUTTON_ADD_SERVICE) {
+    if (servicesOf(state).length >= MAX_SERVICES) await askAddOrNext(io, state);
+    else await askMoreServices(io, state);
+    return null;
+  }
+
+  if (msg.buttonId === BUTTON_SERVICES_DONE) {
+    if (!state.service) await askService(io);
+    else await askPhoto(io, state);
     return null;
   }
 
@@ -461,7 +511,8 @@ export async function handleBookingMessage(
   // Текст посеред сценарію — нагадуємо поточний крок
   switch (state.step) {
     case "service":
-      await askService(io);
+      if (state.service) await askAddOrNext(io, state);
+      else await askService(io);
       break;
     case "photo":
       if ((await io.getPhotos()).length) {
