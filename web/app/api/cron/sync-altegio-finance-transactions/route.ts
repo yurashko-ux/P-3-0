@@ -15,17 +15,22 @@ import { syncCheckoutPaymentsFromFinance } from "@/lib/journal/checkout-payments
 import { persistMissingIncomingMatchesForBankItems } from "@/lib/bank/incoming-payment-reconcile";
 import { prisma } from "@/lib/prisma";
 import { processPendingIncomingAcquiringCommissions, processPendingOutgoingTerminalRkoFees } from "@/lib/bank/automatic-altegio-payments";
+import { runWithAltegioDeadline } from "@/lib/altegio/client";
+import { isAuthorizedCron } from "@/lib/cron-auth";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+export const maxDuration = 300;
+
+/**
+ * Бюджет на звернення до Altegio за весь запуск. Altegio на 429 просить чекати ~60 с, і раніше
+ * запуск висів до тайм-ауту 300 с. Після бюджету виклики Altegio падають одразу, крок пропускається
+ * з помилкою в лог, а наступний запуск (через 30 хв) продовжить.
+ */
+const ALTEGIO_BUDGET_MS = 240_000;
 
 function isAuthorized(req: NextRequest): boolean {
-  const cronSecret = process.env.CRON_SECRET || "";
-  const authHeader = req.headers.get("authorization");
-  const secretParam = req.nextUrl.searchParams.get("secret");
-  const isVercelCron = req.headers.get("x-vercel-cron") === "1";
-
-  return Boolean(isVercelCron || (cronSecret && (authHeader === `Bearer ${cronSecret}` || secretParam === cronSecret)));
+  return isAuthorizedCron(req);
 }
 
 /** Скільки днів назад синхронізувати у звичайних (кожні 30 хв) запусках. */
@@ -76,6 +81,16 @@ async function persistRecentIncomingMatches(now: Date = new Date()) {
   }
 }
 
+/**
+ * Імпорт статей (до 5 сторінок × 1000 операцій з Altegio + запис у БД) — раз на 3 години
+ * і в нічному повному запуску, а не кожні 30 хв. Довідник статей однаково оновлює
+ * syncAltegioFinanceTransactions (syncPurposes) у кожному запуску. ?purposes=1 — примусово.
+ */
+function shouldImportPurposes(req: NextRequest, now: Date = new Date()): boolean {
+  if (req.nextUrl.searchParams.get("purposes") === "1") return true;
+  return now.getUTCMinutes() < 30 && now.getUTCHours() % 3 === 0;
+}
+
 export async function GET(req: NextRequest) {
   return POST(req);
 }
@@ -85,12 +100,18 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
+  return runWithAltegioDeadline(ALTEGIO_BUDGET_MS, () => runSync(req));
+}
+
+async function runSync(req: NextRequest) {
   try {
     const dateFrom = req.nextUrl.searchParams.get("from") || resolveDefaultDateFrom();
     const dateTo = req.nextUrl.searchParams.get("to") || undefined;
 
     const altegio = await syncAltegioFinanceTransactions({ dateFrom, dateTo, syncPurposes: true });
-    const purposes = await importAltegioPaymentPurposes({ dateFrom, dateTo, dryRun: false, maxPages: 5 });
+    const purposes = shouldImportPurposes(req)
+      ? await importAltegioPaymentPurposes({ dateFrom, dateTo, dryRun: false, maxPages: 5 })
+      : { skipped: true as const };
     const staleHolds = await refreshStaleHoldBankStatements({ lookbackDays: 7, maxItems: 20 });
     const bank = await syncBankOutgoingStatementsForReconciliation({ from: dateFrom, to: dateTo, maxAccounts: 3 });
     const holdFinalizedIds = [...new Set([...staleHolds.holdFinalizedIds, ...bank.holdFinalizedIds])];

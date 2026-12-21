@@ -309,6 +309,18 @@ async function fetchFinanceTransactionsPage(params: {
   throw lastError instanceof Error ? lastError : new Error(String(lastError || "Не вдалося отримати фінансові операції Altegio"));
 }
 
+/** Поточні призначення компанії одним запитом — щоб не робити upsert для незмінених (~95 записів кожні 30 хв). */
+async function loadExistingPurposes(companyId: string): Promise<
+  Map<string, { title: string; externalId: string | null; source: string | null; isActive: boolean }>
+> {
+  const rows: Array<{ normalizedTitle: string; title: string; externalId: string | null; source: string | null; isActive: boolean }> =
+    await (prisma as any).altegioPaymentPurpose.findMany({
+      where: { companyId },
+      select: { normalizedTitle: true, title: true, externalId: true, source: true, isActive: true },
+    });
+  return new Map(rows.map((r) => [r.normalizedTitle, r]));
+}
+
 async function syncPaymentPurposes(companyId: string): Promise<number> {
   let categories: AltegioExpenseCategory[] = [];
   try {
@@ -319,11 +331,18 @@ async function syncPaymentPurposes(companyId: string): Promise<number> {
   }
 
   let synced = 0;
+  const existing = await loadExistingPurposes(companyId);
   for (const category of categories) {
     const title = cleanText(category.title || category.name || category.category);
     if (!title) continue;
     const normalizedTitle = normalizePaymentPurposeTitle(title);
     if (!normalizedTitle) continue;
+    const externalId = category.id != null ? String(category.id) : null;
+    const prev = existing.get(normalizedTitle);
+    if (prev && prev.title === title && prev.externalId === externalId && prev.source === "expense" && prev.isActive) {
+      synced += 1;
+      continue;
+    }
 
     await (prisma as any).altegioPaymentPurpose.upsert({
       where: {
@@ -387,6 +406,8 @@ export async function syncAltegioFinanceTransactions(params: {
   companyId?: string;
   maxPages?: number;
   syncPurposes?: boolean;
+  /** Перерахувати залишки навіть якщо операції не змінились. */
+  forceBalances?: boolean;
 } = {}): Promise<SyncAltegioFinanceTransactionsResult> {
   const companyId = params.companyId || resolveCompanyId();
   const dateFrom = normalizeDateInput(params.dateFrom, ALTEGIO_FINANCE_SYNC_START_DATE);
@@ -593,7 +614,12 @@ export async function syncAltegioFinanceTransactions(params: {
     }
 
     // Призначення з транзакцій — один раз на унікальний title
+    const existingPurposes = purposesFromRows.size > 0 ? await loadExistingPurposes(companyId) : new Map();
     for (const [normalizedTitle, purpose] of purposesFromRows.entries()) {
+      const prev = existingPurposes.get(normalizedTitle);
+      const externalId = purpose.expenseId != null ? String(purpose.expenseId) : null;
+      // Для наявних оновлюємо лише title/externalId/isActive — якщо вони ті самі, запис не чіпаємо.
+      if (prev && prev.title === purpose.title && prev.externalId === externalId && prev.isActive) continue;
       await (prisma as any).altegioPaymentPurpose.upsert({
         where: { companyId_normalizedTitle: { companyId, normalizedTitle } },
         create: {
@@ -620,7 +646,14 @@ export async function syncAltegioFinanceTransactions(params: {
       : 0;
 
     const purposesSynced = params.syncPurposes === false ? 0 : await syncPaymentPurposes(companyId);
-    const balances = await recalculateAltegioFinanceTransactionBalances({ companyId });
+    // Залишки «після операції» рахуються від поточного залишку рахунку назад по операціях.
+    // Якщо за запуск нічого не змінилося — перерахунок (усі операції 11 рахунків з rawData) пропускаємо;
+    // повний перерахунок однаково робить нічний запуск (dateFrom = початок синхронізації).
+    const isFullRange = dateFrom <= ALTEGIO_FINANCE_SYNC_START_DATE;
+    const balances =
+      upserted > 0 || removedInAltegio > 0 || isFullRange || params.forceBalances
+        ? await recalculateAltegioFinanceTransactionBalances({ companyId })
+        : { transactionsUpdated: 0, skipped: true as const };
     await (prisma as any).altegioFinanceSyncState.update({
       where: { companyId_syncKey: { companyId, syncKey: FINANCE_SYNC_KEY } },
       data: {

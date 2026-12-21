@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { isPreviewDeploymentHost } from '@/lib/auth-preview';
 import { verifyUserToken } from '@/lib/auth-rbac';
 import { reconcileDirectClientRecordsFromAltegio } from '@/lib/direct-reconcile-altegio-record-status';
+import { runWithAltegioDeadline } from '@/lib/altegio/client';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -13,6 +14,9 @@ const ADMIN_PASS = process.env.ADMIN_PASS || '';
 const CRON_SECRET = process.env.CRON_SECRET || '';
 
 const MAX_IDS = 36;
+export const maxDuration = 300;
+/** Бюджет часу: решту клієнтів дозвіримо при наступному завантаженні сторінки (інакше — тайм-аут 300 с). */
+const TIME_BUDGET_MS = 200_000;
 
 function isAuthorized(req: NextRequest): boolean {
   if (isPreviewDeploymentHost(req.headers.get('host') || '')) return true;
@@ -60,9 +64,16 @@ export async function POST(req: NextRequest) {
       error?: string;
     }> = [];
 
+    const startedAt = Date.now();
+    let skippedByTimeBudget = 0;
     for (const altegioClientId of ids) {
+      const remaining = TIME_BUDGET_MS - (Date.now() - startedAt);
+      if (remaining < 5_000) {
+        skippedByTimeBudget++;
+        continue;
+      }
       try {
-        const r = await reconcileDirectClientRecordsFromAltegio(altegioClientId);
+        const r = await runWithAltegioDeadline(remaining, () => reconcileDirectClientRecordsFromAltegio(altegioClientId));
         const touched =
           r.selfHealedPaidAttendance ||
           r.selfHealedPaidDates ||
@@ -91,11 +102,15 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    console.log(`[direct/reconcile-visible-records] ✅ Завершено: змінено ${reconciledClients} клієнтів`);
+    console.log(`[direct/reconcile-visible-records] ✅ Завершено: змінено ${reconciledClients} клієнтів`, {
+      ms: Date.now() - startedAt,
+      skippedByTimeBudget,
+    });
 
     return NextResponse.json({
       ok: true,
       reconciledClients,
+      skippedByTimeBudget,
       details,
     });
   } catch (error) {

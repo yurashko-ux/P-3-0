@@ -406,8 +406,61 @@ async function kvSetRaw(key: string, value: string) {
   });
 }
 
+// Upstash обмежує розмір одного запиту/відповіді 10 МБ. Списки на кшталт
+// altegio:webhook:log / altegio:records:log (до 10 000 сирих вебхуків по кілька КБ)
+// одним LRANGE 0..9999 перевищують цей ліміт — запит падав, а читачі мовчки
+// отримували порожній масив. Тому великі діапазони читаємо частинами.
+const KV_LRANGE_CHUNK = 500;
+
+// Короткий кеш у пам'яті інстансу для великих логів Altegio: їх читають десятки місць
+// (сторінка Direct за один запит — 4+ рази по ~10 000 елементів). Кеш скидається при lpush/ltrim
+// цього ключа в тому самому інстансі, тож вебхук, що щойно дописав подію, бачить її одразу.
+const LIST_CACHE_KEYS = new Set(['altegio:records:log', 'altegio:webhook:log']);
+const LIST_CACHE_TTL_MS = 30_000;
+const listCache = new Map<string, { at: number; stop: number; promise: Promise<string[]> }>();
+
+export function invalidateKvListCache(key: string) {
+  listCache.delete(key);
+}
+
+async function kvLRange(key: string, start = 0, stop = -1): Promise<string[]> {
+  if (!LIST_CACHE_KEYS.has(key) || start < 0 || stop < 0) return kvLRangeChunked(key, start, stop);
+  const cached = listCache.get(key);
+  if (cached && Date.now() - cached.at < LIST_CACHE_TTL_MS && stop <= cached.stop) {
+    return (await cached.promise).slice(start, stop + 1);
+  }
+  // Малі діапазони (останні N подій) читаємо напряму — не тягнемо весь лог заради них.
+  if (stop < 999) return kvLRangeChunked(key, start, stop);
+  const fetchStop = Math.max(stop, 9999);
+  const promise = kvLRangeChunked(key, 0, fetchStop);
+  listCache.set(key, { at: Date.now(), stop: fetchStop, promise });
+  promise.catch(() => {
+    if (listCache.get(key)?.promise === promise) listCache.delete(key);
+  });
+  return (await promise).slice(start, stop + 1);
+}
+
+async function kvLRangeChunked(key: string, start = 0, stop = -1): Promise<string[]> {
+  // Від'ємні індекси (крім «до кінця» = -1) лишаємо як є — одним запитом.
+  if (start < 0 || stop < -1) return kvLRangeOnce(key, start, stop);
+  const total = stop === -1 ? Infinity : stop - start + 1;
+  if (total <= KV_LRANGE_CHUNK) return kvLRangeOnce(key, start, stop);
+
+  const out: string[] = [];
+  let from = start;
+  while (from <= (stop === -1 ? Infinity : stop)) {
+    const to = stop === -1 ? from + KV_LRANGE_CHUNK - 1 : Math.min(stop, from + KV_LRANGE_CHUNK - 1);
+    const part = await kvLRangeOnce(key, from, to);
+    out.push(...part);
+    // Кінець списку (або помилка читання частини) — далі не йдемо.
+    if (part.length < to - from + 1) break;
+    from = to + 1;
+  }
+  return out;
+}
+
 // — robust LRANGE парсер (масив / {result} / {data} / рядок)
-async function kvLRange(key: string, start = 0, stop = -1) {
+async function kvLRangeOnce(key: string, start = 0, stop = -1) {
   const { baseCandidates, readToken } = resolveKvRuntime();
   if (!baseCandidates.length || !readToken) return [] as string[];
   const res = await rest(
@@ -415,7 +468,16 @@ async function kvLRange(key: string, start = 0, stop = -1) {
     {},
     true,
     true,
-  ).catch(() => null);
+  ).catch((err) => {
+    // Раніше помилка ковталась мовчки — тепер видно ключ і діапазон (без токенів).
+    console.warn('[kv] LRANGE не вдалося', {
+      key,
+      start,
+      stop,
+      error: err instanceof Error ? err.message.replace(/https?:\/\/[^\s]+/g, '<kv-url>') : String(err),
+    });
+    return null;
+  });
   if (!res) return [] as string[];
 
   let txt = '';
@@ -777,6 +839,7 @@ export const kvWrite = {
     return kvSetRaw(key, value);
   },
   async lpush(key: string, value: string) {
+    invalidateKvListCache(key);
     const { baseCandidates, writeToken } = resolveKvRuntime();
     if (!baseCandidates.length) {
       throw new Error('KV_REST_API_URL missing');
@@ -814,6 +877,7 @@ export const kvWrite = {
       throw new Error('KV_REST_API_TOKEN missing');
     }
 
+    invalidateKvListCache(key);
     try {
       await rest(`ltrim/${encodeURIComponent(key)}/${start}/${stop}`, {
         method: 'POST',

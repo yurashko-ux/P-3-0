@@ -198,13 +198,20 @@ function normalizeSubscriberId(raw: unknown): string | null {
   return m?.[0] ?? null;
 }
 
-function igAvatarPlaceholderResponse(): NextResponse {
+// Таблиця Direct робить окремий запит на кожну аватарку. Без кешу браузера це ~14 тис. запитів
+// (і запитів до БД/KV) на тиждень з тими самими відповідями. Кешуємо в браузері довше.
+const AVATAR_IMAGE_CACHE = 'private, max-age=86400';
+const AVATAR_REDIRECT_CACHE = 'private, max-age=3600';
+/** Підтверджена відсутність аватарки (miss-cache) — 6 год. */
+const AVATAR_MISS_CACHE = 'private, max-age=21600';
+
+function igAvatarPlaceholderResponse(cacheControl = 'private, max-age=120'): NextResponse {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" role="img" aria-label=""><rect fill="#e5e7eb" width="48" height="48" rx="24"/><circle cx="24" cy="19" r="7" fill="#9ca3af"/><path fill="#9ca3af" d="M10 42c0-7.7 7.2-14 14-14s14 6.3 14 14v2H10v-2z"/></svg>`;
   return new NextResponse(svg, {
     status: 200,
     headers: {
       'Content-Type': 'image/svg+xml; charset=utf-8',
-      'Cache-Control': 'private, max-age=120',
+      'Cache-Control': cacheControl,
     },
   });
 }
@@ -260,7 +267,7 @@ async function tryProxyOrRedirectAvatar(
                 status: 200,
                 headers: {
                   'Content-Type': ct,
-                  'Cache-Control': 'private, max-age=300',
+                  'Cache-Control': AVATAR_IMAGE_CACHE,
                 },
               }),
             };
@@ -279,7 +286,7 @@ async function tryProxyOrRedirectAvatar(
   }
 
   const res = NextResponse.redirect(imageUrl, { status: 302 });
-  res.headers.set('Cache-Control', 'private, max-age=300');
+  res.headers.set('Cache-Control', AVATAR_REDIRECT_CACHE);
   return { ok: true, response: res };
 }
 
@@ -489,10 +496,15 @@ function pickSubscriberIdFromRawBody(raw: string): string | null {
   return m?.[1] ? String(m[1]).trim() : null;
 }
 
-function notFoundResponse(req: NextRequest, debug: boolean, debugInfo: Record<string, unknown>): NextResponse {
+function notFoundResponse(
+  req: NextRequest,
+  debug: boolean,
+  debugInfo: Record<string, unknown>,
+  cacheControl?: string,
+): NextResponse {
   // Завжди SVG для <img>, щоб не було порожнього білого кружка (JSON 404 → onError → display:none)
   if (!debug) {
-    return igAvatarPlaceholderResponse();
+    return igAvatarPlaceholderResponse(cacheControl);
   }
   return NextResponse.json({ ok: false, error: 'not_found', debug: debugInfo }, { status: 404 });
 }
@@ -655,6 +667,8 @@ export async function GET(req: NextRequest) {
         ? `direct:ig-avatar-miss-v3:${normalized}`
         : null;
 
+    let missAlreadyCached = false;
+    let graphFound = false;
     const tryGraphAvatar = async (forceRefresh: boolean) => {
       if (!allowRemoteFetch && !forceRefresh) return;
       if (!resolvedClientId) return;
@@ -664,10 +678,8 @@ export async function GET(req: NextRequest) {
         try {
           const miss = await kvRead.getRaw(missKey);
           if (miss === '1') {
-            console.log('[direct/instagram-avatar] ⏭️ miss-cache, пропускаю Graph', {
-              username: normalized || null,
-              clientId: resolvedClientId || null,
-            });
+            // Без логу: це штатна відповідь, рядок на кожну аватарку лише засмічував логи.
+            missAlreadyCached = true;
             return;
           }
         } catch {
@@ -691,6 +703,7 @@ export async function GET(req: NextRequest) {
         }
         if (graphAvatar.avatarUrl && /^https?:\/\//i.test(graphAvatar.avatarUrl)) {
           await persistUrl(graphAvatar.avatarUrl);
+          graphFound = true;
           console.log('[direct/instagram-avatar] ✅ Аватар з Instagram Graph', {
             username: normalized || null,
             clientId: resolvedClientId,
@@ -714,17 +727,19 @@ export async function GET(req: NextRequest) {
     await tryGraphAvatar(false);
 
     if (!url || !/^https?:\/\//i.test(url)) {
-      if (missKey && !debug && remoteAttempted) {
+      // Повторно не пишемо «1», якщо він уже стояв (раніше — запис у KV на кожен запит).
+      if (missKey && !debug && remoteAttempted && !missAlreadyCached) {
         try {
           await kvWrite.setRaw(missKey, '1');
         } catch {
           // ignore
         }
       }
-      return notFoundResponse(req, debug, debugInfo);
+      return notFoundResponse(req, debug, debugInfo, missAlreadyCached || remoteAttempted ? AVATAR_MISS_CACHE : undefined);
     }
 
-    if (missKey) {
+    // Скидаємо miss лише коли аватар щойно знайшли через Graph (а не на кожен запит з кешованим URL).
+    if (missKey && (graphFound || missAlreadyCached)) {
       try {
         await kvWrite.setRaw(missKey, '');
       } catch {

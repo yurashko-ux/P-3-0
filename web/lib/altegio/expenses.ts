@@ -4,6 +4,15 @@
 import { altegioFetch } from "./client";
 import { ALTEGIO_ENV } from "./env";
 
+/**
+ * Детальна діагностика (по кожній транзакції, сирі відповіді API) — лише з ALTEGIO_EXPENSES_DEBUG=1.
+ * Без прапорця ці логи давали ~18k рядків/тиждень у /admin/finance-report і стільки ж у кроні фінансів.
+ */
+const EXPENSES_DEBUG = process.env.ALTEGIO_EXPENSES_DEBUG === "1";
+function debugLog(...args: unknown[]): void {
+  if (EXPENSES_DEBUG) console.log(...args);
+}
+
 const PAYMENT_RECONCILIATION_START_DATE = "2026-06-15";
 
 /**
@@ -223,7 +232,23 @@ function mergeExpenseCategories(
  * Отримати список категорій витрат з Altegio API.
  * Зливає відповіді з усіх endpoint'ів — повний каталог (у т.ч. без транзакцій) + довідник з виписки.
  */
+// Кеш довідника в межах інстансу: крон фінансів викликає fetchExpenseCategories двічі за запуск,
+// а кожен виклик перебирав ~13 endpoint'ів (більшість відповідає 404) з логом на кожен.
+const EXPENSE_CATEGORIES_CACHE_MS = 10 * 60 * 1000;
+// Endpoint'и, що відповіли 404/405, пропускаємо 6 год (структура API Altegio не змінюється щохвилини).
+const DEAD_ENDPOINT_TTL_MS = 6 * 60 * 60 * 1000;
+let expenseCategoriesCache: { at: number; result: AltegioExpenseCategory[] } | null = null;
+const deadExpenseEndpoints = new Map<string, number>();
+
+function endpointKeyForDeadCache(path: string): string {
+  // Дати в query змінюються щодня — ключуємо без них.
+  return path.replace(/([?&])(date_from|date_to|start_date|end_date)=[^&]*/g, "$1").replace(/[?&]+$/, "");
+}
+
 export async function fetchExpenseCategories(): Promise<AltegioExpenseCategory[]> {
+  if (expenseCategoriesCache && Date.now() - expenseCategoriesCache.at < EXPENSE_CATEGORIES_CACHE_MS) {
+    return expenseCategoriesCache.result;
+  }
   const companyId = resolveCompanyId();
   const today = new Date().toISOString().slice(0, 10);
   const datedParams = new URLSearchParams({
@@ -252,24 +277,27 @@ export async function fetchExpenseCategories(): Promise<AltegioExpenseCategory[]
   const merged = new Map<number, AltegioExpenseCategory>();
   const sources: string[] = [];
 
+  const failed: string[] = [];
+  let skippedDead = 0;
   for (const path of attempts) {
+    const deadKey = endpointKeyForDeadCache(path);
+    const deadAt = deadExpenseEndpoints.get(deadKey);
+    if (deadAt && Date.now() - deadAt < DEAD_ENDPOINT_TTL_MS) {
+      skippedDead += 1;
+      continue;
+    }
     try {
-      console.log(`[altegio/expenses] 🔍 Fetching categories: ${path}`);
       const raw = await altegioFetch<any>(path);
       const categories = parseExpenseCategoriesFromRaw(raw);
 
       if (categories.length > 0) {
         mergeExpenseCategories(merged, categories, path);
         sources.push(`${path} (${categories.length})`);
-        console.log(`[altegio/expenses] ✅ Додано ${categories.length} категорій з ${path}, всього унікальних: ${merged.size}`);
-      } else {
-        console.log(`[altegio/expenses] ⚠️ Порожня відповідь з ${path}`);
       }
     } catch (err: unknown) {
-      console.warn(
-        `[altegio/expenses] ❌ Failed to fetch categories from ${path}:`,
-        err instanceof Error ? err.message : String(err),
-      );
+      const message = err instanceof Error ? err.message : String(err);
+      failed.push(`${path}: ${message.slice(0, 60)}`);
+      if (/Altegio 40[45]/.test(message)) deadExpenseEndpoints.set(deadKey, Date.now());
     }
   }
 
@@ -278,12 +306,15 @@ export async function fetchExpenseCategories(): Promise<AltegioExpenseCategory[]
     const titles = result.map((c) => c.title || c.name || c.category).filter(Boolean);
     console.log(`[altegio/expenses] ✅ Злито ${result.length} категорій витрат з Altegio`, {
       sources,
+      failedEndpoints: failed.length,
+      skippedDeadEndpoints: skippedDead,
       hasTerminal: titles.some((t) => String(t).toLowerCase().includes("термінал")),
     });
+    expenseCategoriesCache = { at: Date.now(), result };
     return result;
   }
 
-  console.warn(`[altegio/expenses] ⚠️ No expense categories found from any endpoint`);
+  console.warn(`[altegio/expenses] ⚠️ No expense categories found from any endpoint`, { failed, skippedDead });
   return [];
 }
 
@@ -297,7 +328,7 @@ export async function fetchExpenseCategories(): Promise<AltegioExpenseCategory[]
 async function getManualExpenses(year: number, month: number): Promise<number | null> {
   try {
     const expensesKey = `finance:expenses:${year}:${month}`;
-    console.log(`[altegio/expenses] Checking for manual expenses: key=${expensesKey}, year=${year}, month=${month}`);
+    debugLog(`[altegio/expenses] Checking for manual expenses: key=${expensesKey}, year=${year}, month=${month}`);
     
     // Динамічний імпорт для уникнення проблем з server components
     const kvModule = await import("@/lib/kv");
@@ -305,7 +336,7 @@ async function getManualExpenses(year: number, month: number): Promise<number | 
     
     if (kvReadModule && typeof kvReadModule.getRaw === "function") {
       const rawValue = await kvReadModule.getRaw(expensesKey);
-      console.log(`[altegio/expenses] KV read result for ${expensesKey}:`, {
+      debugLog(`[altegio/expenses] KV read result for ${expensesKey}:`, {
         hasValue: rawValue !== null,
         valueType: typeof rawValue,
         valuePreview: rawValue ? String(rawValue).slice(0, 100) : null,
@@ -315,7 +346,7 @@ async function getManualExpenses(year: number, month: number): Promise<number | 
         let expensesValue: number | null = null;
         try {
           const parsed = JSON.parse(rawValue);
-          console.log(`[altegio/expenses] Parsed JSON:`, { parsed, type: typeof parsed });
+          debugLog(`[altegio/expenses] Parsed JSON:`, { parsed, type: typeof parsed });
           
           if (typeof parsed === "number") {
             expensesValue = parsed;
@@ -380,7 +411,7 @@ export async function fetchExpensesSummary(params: {
       const catNameLower = name.toLowerCase();
       if (catNameLower.includes("еквайринг") || catNameLower.includes("acquiring") || 
           catNameLower.includes("комісія") || catNameLower.includes("комиссия")) {
-        console.log(`[altegio/expenses] 🔍 Found acquiring-related category:`, {
+        debugLog(`[altegio/expenses] 🔍 Found acquiring-related category:`, {
           id: cat.id,
           name: cat.name,
           title: cat.title,
@@ -609,7 +640,7 @@ export async function fetchExpensesSummary(params: {
       if (attempt.params) {
         fullPath = `${attempt.path}?${attempt.params.toString()}`;
       }
-      console.log(`[altegio/expenses] 🔍 Trying ${attempt.name}: ${fullPath} (${attempt.method})`);
+      debugLog(`[altegio/expenses] 🔍 Trying ${attempt.name}: ${fullPath} (${attempt.method})`);
 
       const raw = await altegioFetch<any>(
         attempt.method === "POST" ? attempt.path : fullPath,
@@ -622,14 +653,14 @@ export async function fetchExpensesSummary(params: {
           : {}
       );
       
-      console.log(`[altegio/expenses] Response type:`, typeof raw);
-      console.log(`[altegio/expenses] Response is array:`, Array.isArray(raw));
+      debugLog(`[altegio/expenses] Response type:`, typeof raw);
+      debugLog(`[altegio/expenses] Response is array:`, Array.isArray(raw));
       if (raw && typeof raw === "object") {
-        console.log(`[altegio/expenses] Response keys:`, Object.keys(raw));
+        debugLog(`[altegio/expenses] Response keys:`, Object.keys(raw));
         // Для Payments API (/transactions) та Financial Operations API (/finance_transactions) логуємо детальніше структуру
         if (attempt.path.includes("/transactions/") || attempt.path.includes("/finance_transactions/")) {
           const data = (raw as any).data || raw;
-          console.log(`[altegio/expenses] ${attempt.path.includes("/finance_transactions/") ? "Financial Operations" : "Payments"} API response structure:`, {
+          debugLog(`[altegio/expenses] ${attempt.path.includes("/finance_transactions/") ? "Financial Operations" : "Payments"} API response structure:`, {
             hasSuccess: !!(raw as any).success,
             hasData: Array.isArray((raw as any).data),
             dataLength: Array.isArray((raw as any).data) ? (raw as any).data.length : 0,
@@ -641,7 +672,7 @@ export async function fetchExpensesSummary(params: {
           // Логуємо перші кілька транзакцій для діагностики
           if (Array.isArray((raw as any).data) && (raw as any).data.length > 0) {
             const sample = (raw as any).data[0];
-            console.log(`[altegio/expenses] Sample ${attempt.path.includes("/finance_transactions/") ? "Financial Operations" : "Payments"} transaction:`, {
+            debugLog(`[altegio/expenses] Sample ${attempt.path.includes("/finance_transactions/") ? "Financial Operations" : "Payments"} transaction:`, {
               id: sample.id,
               expense_id: sample.expense_id,
               expense: sample.expense,
@@ -657,7 +688,7 @@ export async function fetchExpensesSummary(params: {
         // Для analytics/overall логуємо детальніше структуру
         else if (attempt.path.includes("analytics/overall")) {
           const data = (raw as any).data || raw;
-          console.log(`[altegio/expenses] Analytics overall data keys:`, data && typeof data === "object" ? Object.keys(data) : "not an object");
+          debugLog(`[altegio/expenses] Analytics overall data keys:`, data && typeof data === "object" ? Object.keys(data) : "not an object");
           // Шукаємо поля, що можуть містити витрати
           const possibleExpenseKeys = Object.keys(data || {}).filter(key => 
             key.toLowerCase().includes("expense") || 
@@ -666,9 +697,9 @@ export async function fetchExpensesSummary(params: {
             key.toLowerCase().includes("spending")
           );
           if (possibleExpenseKeys.length > 0) {
-            console.log(`[altegio/expenses] Found possible expense keys:`, possibleExpenseKeys);
+            debugLog(`[altegio/expenses] Found possible expense keys:`, possibleExpenseKeys);
             possibleExpenseKeys.forEach(key => {
-              console.log(`[altegio/expenses] ${key}:`, JSON.stringify(data[key], null, 2).substring(0, 500));
+              debugLog(`[altegio/expenses] ${key}:`, JSON.stringify(data[key], null, 2).substring(0, 500));
             });
           }
         }
@@ -738,7 +769,7 @@ export async function fetchExpensesSummary(params: {
         });
         
         if (taxesTransactions.length > 0) {
-          console.log(`[altegio/expenses] ✅ Found ${taxesTransactions.length} tax-related transactions:`, 
+          debugLog(`[altegio/expenses] ✅ Found ${taxesTransactions.length} tax-related transactions:`, 
             taxesTransactions.map((t: any) => ({
               id: t.id,
               amount: t.amount,
@@ -747,7 +778,7 @@ export async function fetchExpensesSummary(params: {
             }))
           );
         } else {
-          console.log(`[altegio/expenses] ⚠️ No tax-related transactions found in ${transactions.length} transactions`);
+          debugLog(`[altegio/expenses] ⚠️ No tax-related transactions found in ${transactions.length} transactions`);
         }
         
         // Логуємо всі унікальні категорії витрат для діагностики
@@ -756,7 +787,7 @@ export async function fetchExpensesSummary(params: {
           const category = t.expense?.title || t.expense?.name || t.comment || "Unknown";
           uniqueCategories.add(category);
         });
-        console.log(`[altegio/expenses] Unique expense categories found (${uniqueCategories.size}):`, 
+        debugLog(`[altegio/expenses] Unique expense categories found (${uniqueCategories.size}):`, 
           Array.from(uniqueCategories).slice(0, 20)
         );
         
@@ -814,20 +845,20 @@ export async function fetchExpensesSummary(params: {
   // Згідно з запитом користувача: витягувати ВСІ транзакції як є, без фільтрації
   // Відфільтруємо потім, але зараз витягуємо ВСЕ
   if (transactions.length > 0) {
-    console.log(`[altegio/expenses] Sample transaction:`, JSON.stringify(transactions[0], null, 2));
-    console.log(`[altegio/expenses] Total transactions: ${transactions.length} (NO FILTERING)`);
+    debugLog(`[altegio/expenses] Sample transaction:`, JSON.stringify(transactions[0], null, 2));
+    debugLog(`[altegio/expenses] Total transactions: ${transactions.length} (NO FILTERING)`);
   }
   
   // Логуємо статистику транзакцій
   const transactionsWithExpense = transactions.filter(t => t.expense_id || t.expense).length;
   const transactionsWithoutExpense = transactions.length - transactionsWithExpense;
-  console.log(`[altegio/expenses] Transactions with expense: ${transactionsWithExpense}, without expense: ${transactionsWithoutExpense}`);
+  debugLog(`[altegio/expenses] Transactions with expense: ${transactionsWithExpense}, without expense: ${transactionsWithoutExpense}`);
   
   // НЕ ФІЛЬТРУЄМО НІЧОГО - ВКЛЮЧАЄМО ВСІ ТРАНЗАКЦІЇ
   // Користувач просив витягувати все як є, відфільтруємо потім
   const expenses = transactions; // Включаємо ВСІ транзакції без винятку
   
-  console.log(`[altegio/expenses] ✅ Including ALL ${expenses.length} transactions (NO FILTERING)`);
+  debugLog(`[altegio/expenses] ✅ Including ALL ${expenses.length} transactions (NO FILTERING)`);
   
   // Логуємо ВСІ унікальні категорії для порівняння з UI
   const allRawCategories = new Set<string>();
@@ -840,7 +871,7 @@ export async function fetchExpensesSummary(params: {
     allRawCategories.add(category);
   });
   
-  console.log(`[altegio/expenses] 📊 ALL RAW CATEGORIES FROM API (${allRawCategories.size} total):`, 
+  debugLog(`[altegio/expenses] 📊 ALL RAW CATEGORIES FROM API (${allRawCategories.size} total):`, 
     Array.from(allRawCategories).sort()
   );
   
@@ -849,7 +880,7 @@ export async function fetchExpensesSummary(params: {
     const expenseId = t.expense_id || t.expense?.id;
     const expenseTitle = t.expense?.title || t.expense?.name || "";
     const comment = t.comment || "";
-    console.log(`[altegio/expenses] Transaction ${index + 1}/${expenses.length} (ID: ${t.id}):`, {
+    debugLog(`[altegio/expenses] Transaction ${index + 1}/${expenses.length} (ID: ${t.id}):`, {
       expense_id: expenseId,
       expense_title: expenseTitle,
       expense_name: t.expense?.name,
@@ -1085,7 +1116,7 @@ export async function fetchExpensesSummary(params: {
     if (!FINANCE_REPORT_CATEGORY_ALLOWLIST.has(categoryName)) {
       skippedOutsideReport += amount;
       if (amount > 0) {
-        console.log(
+        debugLog(
           `[altegio/expenses] Поза whitelist фінзвіту: category="${categoryName}" amount=${amount} tx=${expense.id}`,
         );
       }
@@ -1103,7 +1134,7 @@ export async function fetchExpensesSummary(params: {
         rawExpenseName.toLowerCase().includes("еквайринг") ||
         rawExpenseName.toLowerCase().includes("acquiring") ||
         (expense.comment && expense.comment.toLowerCase().includes("еквайринг"))) {
-      console.log(`[altegio/expenses] 🔍 Found acquiring-related transaction:`, {
+      debugLog(`[altegio/expenses] 🔍 Found acquiring-related transaction:`, {
         id: expense.id,
         amount: expense.amount,
         expense_title: rawExpenseTitle,
@@ -1117,18 +1148,18 @@ export async function fetchExpensesSummary(params: {
   }
   
   // Логуємо статистику по категоріях
-  console.log(`[altegio/expenses] Categories found:`, Object.keys(byCategory));
+  debugLog(`[altegio/expenses] Categories found:`, Object.keys(byCategory));
   if (byCategory["Податки та збори"]) {
-    console.log(`[altegio/expenses] ✅ Found "Податки та збори": ${byCategory["Податки та збори"]} грн.`);
+    debugLog(`[altegio/expenses] ✅ Found "Податки та збори": ${byCategory["Податки та збори"]} грн.`);
   } else {
-    console.log(`[altegio/expenses] ⚠️ "Податки та збори" category NOT found in ${Object.keys(byCategory).length} categories`);
+    debugLog(`[altegio/expenses] ⚠️ "Податки та збори" category NOT found in ${Object.keys(byCategory).length} categories`);
   }
   
   // Діагностика для "Комісія за еквайринг"
   if (byCategory["Комісія за еквайринг"]) {
-    console.log(`[altegio/expenses] ✅ Found "Комісія за еквайринг": ${byCategory["Комісія за еквайринг"]} грн.`);
+    debugLog(`[altegio/expenses] ✅ Found "Комісія за еквайринг": ${byCategory["Комісія за еквайринг"]} грн.`);
   } else {
-    console.log(`[altegio/expenses] ⚠️ "Комісія за еквайринг" category NOT found in ${Object.keys(byCategory).length} categories`);
+    debugLog(`[altegio/expenses] ⚠️ "Комісія за еквайринг" category NOT found in ${Object.keys(byCategory).length} categories`);
     // Шукаємо схожі категорії
     const similarCategories = Object.keys(byCategory).filter(k => 
       k.toLowerCase().includes("еквайринг") || 
@@ -1136,7 +1167,7 @@ export async function fetchExpensesSummary(params: {
       k.toLowerCase().includes("комісія")
     );
     if (similarCategories.length > 0) {
-      console.log(`[altegio/expenses] 🔍 Found similar categories:`, similarCategories);
+      debugLog(`[altegio/expenses] 🔍 Found similar categories:`, similarCategories);
     }
   }
 

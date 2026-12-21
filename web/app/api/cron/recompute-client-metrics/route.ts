@@ -2,14 +2,14 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { recomputeClientMetrics } from "@/lib/direct-client-metrics";
+import { isAuthorizedCron } from '@/lib/cron-auth';
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 function okCron(req: NextRequest): boolean {
-  if (req.headers.get("x-vercel-cron") === "1") return true;
-  const envSecret = process.env.CRON_SECRET || "";
-  return Boolean(envSecret) && req.nextUrl.searchParams.get("secret") === envSecret;
+  // Vercel Cron: Authorization: Bearer <CRON_SECRET>; також ?secret= для ручного запуску
+  return isAuthorizedCron(req);
 }
 
 export async function GET(req: NextRequest) {

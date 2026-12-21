@@ -3,6 +3,7 @@
 
 import { kyivDayFromISO } from '@/lib/altegio/records-grouping';
 import { loadAltegioRecordGroupsForClient } from '@/lib/direct-reconcile-altegio-record-status';
+import { runWithAltegioDeadline } from '@/lib/altegio/client';
 import {
   computePaidDaysSinceLastVisitOnKyivDay,
   type LastAttendedVisitClient,
@@ -43,6 +44,18 @@ export async function enrichClientsMissingDaysFromAltegioApi<T extends DaysApiEn
   maxApi = 16
 ): Promise<T[]> {
   if (maxApi <= 0) return clients;
+  // Це лише догрузка колонки «Днів». Якщо Altegio обмежує частоту (429 з паузою ~60 с),
+  // не тримаємо через неї всю таблицю Direct до тайм-ауту 300 с — віддаємо що встигли.
+  return runWithAltegioDeadline(DAYS_API_BUDGET_MS, () => enrichMissingDaysInner(clients, referenceKyivDay, maxApi));
+}
+
+const DAYS_API_BUDGET_MS = 25_000;
+
+async function enrichMissingDaysInner<T extends DaysApiEnrichClient>(
+  clients: T[],
+  referenceKyivDay: string | undefined,
+  maxApi: number
+): Promise<T[]> {
 
   const refDay = resolveRefDay(referenceKyivDay);
   const missing = clients.filter(clientNeedsDaysApiFallback).slice(0, maxApi);
