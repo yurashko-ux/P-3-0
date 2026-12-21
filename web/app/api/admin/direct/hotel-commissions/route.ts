@@ -2,6 +2,8 @@
 // GET — донарахувати нові комісії і віддати зведення; PATCH — відсоток і отримувач джерела; POST — виплата.
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext, type AuthContext } from "@/lib/auth-rbac";
+import { isPreviewDeploymentHost } from "@/lib/auth-preview";
+import { DEFAULT_PERMISSIONS } from "@/lib/permissions-default";
 import {
   hotelCommissionsOverview,
   payHotelCommissions,
@@ -16,6 +18,10 @@ export const runtime = "nodejs";
 type Need = "view" | "edit" | "pay";
 
 async function authorize(req: NextRequest, need: Need): Promise<AuthContext | null> {
+  // Як і решта адмінки (Джерела, Журнал): адреси окремих збірок *.vercel.app — без логіну
+  if (isPreviewDeploymentHost(req.headers.get("host") || "")) {
+    return { type: "superadmin", userId: null, permissions: { ...DEFAULT_PERMISSIONS } };
+  }
   const auth = await getAuthContext(req);
   if (!auth) return null;
   if (auth.type === "superadmin") return auth;
