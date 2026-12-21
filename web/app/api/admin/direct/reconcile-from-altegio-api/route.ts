@@ -38,7 +38,10 @@ async function handle(req: NextRequest, apply: boolean) {
 }
 
 export async function GET(req: NextRequest) {
-  return handle(req, false);
+  // Одноразове застосування без POST (для запуску через захищене посилання деплою):
+  // лише з явним ?apply=confirm-2026-12-21. Будь-який інший GET — сухий прогін.
+  const applyViaGet = req.nextUrl.searchParams.get('apply') === 'confirm-2026-12-21';
+  return handle(req, applyViaGet);
 }
 
 export async function POST(req: NextRequest) {
