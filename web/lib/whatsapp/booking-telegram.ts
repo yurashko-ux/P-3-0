@@ -12,12 +12,13 @@ import {
   messageIds,
   relayBot,
   rememberTgMessages,
+  replyButton,
   startHandoff,
   tg,
   waChatUrl,
 } from "@/lib/whatsapp/telegram-relay";
 
-type UrlButton = { text: string; url: string };
+type UrlButton = { text: string; url: string } | { text: string; callback_data: string };
 
 const clientLine = (waId: string, name: string | null) =>
   `👤 ${name ? `<b>${escapeHtml(name)}</b> · ` : ""}+${escapeHtml(waId)}`;
@@ -115,7 +116,7 @@ export async function notifyAdminsAboutBooking(request: BookingRequest): Promise
     ``,
     `⚠️ Це заявка, а не запис: у журналі вона сірим блоком у Ірини. Перевірте графік, підтвердіть час клієнту і натисніть «Підтвердити» в заявці.`,
     relayBot().replies
-      ? `↩️ Відповісти з Telegram: Reply на це повідомлення — клієнт отримає текст з номера бота.`
+      ? `↩️ Відповісти з Telegram: кнопка нижче або Reply на це повідомлення — клієнт отримає текст з номера бота.`
       : `Відповідати клієнту в WhatsApp англійською.`,
   ]
     .filter((line, i) => !(i === 2 && line === ""))
@@ -124,6 +125,7 @@ export async function notifyAdminsAboutBooking(request: BookingRequest): Promise
     `Hi${request.name ? ` ${request.name.split(" ")[0]}` : ""}! This is Home of Beauty 💇‍♀️ ` +
     `About your ${request.service} request for ${formatDay(request.day)}, ${request.time} — `;
   const buttons: UrlButton[] = [
+    ...(relayBot().replies ? [replyButton(request.waId)] : []),
     { text: `📅 Журнал на ${request.day.slice(8, 10)}.${request.day.slice(5, 7)}`, url: journalUrl(request.day) },
     { text: "✍️ Написати з WhatsApp салону", url: waChatUrl(request.waId, greeting) },
   ];
@@ -140,12 +142,13 @@ export async function notifyAdminsAboutCall(waId: string, name: string | null, s
     await sourceLine(waId),
     state?.service ? `💇 Цікавиться: ${escapeHtml(state.service)}` : "",
     state?.day ? `🗓 Обирав: ${escapeHtml(formatDay(state.day))}${state.time ? `, ${state.time}` : ""}` : "",
-    relayBot().replies ? `\n↩️ Відповісти з Telegram: Reply на це повідомлення.` : "",
+    relayBot().replies ? `\n↩️ Відповісти з Telegram: кнопка нижче або Reply на це повідомлення.` : "",
   ]
     .filter(Boolean)
     .join("\n");
   await startHandoff(waId, name, null);
   const result = await sendToAdmins(waId, text, [], "", [
+    ...(relayBot().replies ? [replyButton(waId)] : []),
     ...(state?.day ? [{ text: `📅 Журнал на ${state.day.slice(8, 10)}.${state.day.slice(5, 7)}`, url: journalUrl(state.day) }] : []),
     { text: "✍️ Написати з WhatsApp салону", url: waChatUrl(waId) },
   ]);

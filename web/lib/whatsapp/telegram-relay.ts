@@ -205,9 +205,16 @@ export async function forwardClientMessage(handoff: Handoff, msg: ClientMessage)
         fd.append("caption", body.slice(0, 1000));
         fd.append("parse_mode", "HTML");
         fd.append("photo", new Blob([photo.data], { type: photo.mime }), "photo.jpg");
+        fd.append("reply_markup", JSON.stringify({ inline_keyboard: [[replyButton(handoff.waId)]] }));
         result = await tg(token, "sendPhoto", fd);
       } else {
-        result = await tg(token, "sendMessage", { chat_id: chatId, text: body, parse_mode: "HTML", disable_web_page_preview: true });
+        result = await tg(token, "sendMessage", {
+          chat_id: chatId,
+          text: body,
+          parse_mode: "HTML",
+          disable_web_page_preview: true,
+          reply_markup: { inline_keyboard: [[replyButton(handoff.waId)]] },
+        });
       }
       await rememberTgMessages(chatId, messageIds(result), handoff.waId);
       await logTelegram({ kind: "client-forward", chatId, waId: handoff.waId, text: original || msg.text, translated: Boolean(translation) });
@@ -238,6 +245,62 @@ async function say(token: string, chatId: number, text: string, replyTo?: number
 }
 
 const salonButton = (waId: string) => ({ text: "✍️ Написати з WhatsApp салону", url: waChatUrl(waId) });
+
+/** Кнопка «Відповісти з Telegram»: бот відкриває поле відповіді (ForceReply), текст іде клієнту як звичайний Reply. */
+export const REPLY_CALLBACK_PREFIX = "reply:";
+export const replyButton = (waId: string) => ({ text: "↩️ Відповісти з Telegram", callback_data: `${REPLY_CALLBACK_PREFIX}${waId}` });
+
+type TgCallback = {
+  id: string;
+  data?: string;
+  from?: { username?: string };
+  message?: { message_id: number; chat: { id: number } };
+};
+
+/** Натискання «↩️ Відповісти з Telegram» під заявкою чи повідомленням клієнта. */
+export async function handleAdminCallback(cb: TgCallback): Promise<void> {
+  const { token, chatIds } = relayBot();
+  const chatId = cb.message?.chat.id;
+  const data = cb.data || "";
+  const answer = (text?: string) =>
+    tg(token, "answerCallbackQuery", { callback_query_id: cb.id, ...(text ? { text } : {}) }).catch((error) =>
+      console.warn("[whatsapp/relay] answerCallbackQuery не вдався", error instanceof Error ? error.message : error),
+    );
+  if (!chatId || !data.startsWith(REPLY_CALLBACK_PREFIX)) {
+    await answer();
+    return;
+  }
+  if (!chatIds.includes(chatId)) {
+    console.warn("[whatsapp/relay] Кнопка з непідключеного чату — ігноруємо", { chatId });
+    await answer("Чат не підключено");
+    return;
+  }
+  const waId = data.slice(REPLY_CALLBACK_PREFIX.length).replace(/\D/g, "");
+  if (!waId) {
+    await answer();
+    return;
+  }
+  await answer();
+  const handoff = await loadHandoff(waId);
+  try {
+    const result = await tg(token, "sendMessage", {
+      chat_id: chatId,
+      text:
+        `✍️ Відповідь клієнту <b>${escapeHtml(handoff?.name || "Клієнт")}</b> · +${escapeHtml(waId)}\n` +
+        `Напишіть текст — він піде клієнту у WhatsApp` +
+        (translationEnabled() ? ` (українську перекладемо мовою клієнта).` : `.`),
+      parse_mode: "HTML",
+      reply_parameters: { message_id: cb.message!.message_id, allow_sending_without_reply: true },
+      reply_markup: { force_reply: true, input_field_placeholder: "Текст для клієнта" },
+    });
+    // Відповідь адміна на цю підказку — Reply на неї, тож маршрутизується тим самим механізмом
+    await rememberTgMessages(chatId, messageIds(result), waId);
+    await logTelegram({ kind: "reply-prompt", chatId, waId, by: cb.from?.username || null });
+    console.log("[whatsapp/relay] Відкрито поле відповіді клієнту", { chatId, waId });
+  } catch (error) {
+    console.error("[whatsapp/relay] Не вдалося відкрити поле відповіді", { chatId, waId, message: error instanceof Error ? error.message : error });
+  }
+}
 
 type TgIncoming = {
   message_id: number;
