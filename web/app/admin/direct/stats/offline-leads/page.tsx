@@ -307,7 +307,7 @@ function OfflineLeadsContent() {
               <th>Перший контакт</th>
               <th>Клієнт</th>
               <th>Джерело</th>
-              <th>Переписка</th>
+              <th className="text-center">WA</th>
               <th>Заявка з бота</th>
               <th>Картка / візит</th>
             </tr>
@@ -341,28 +341,27 @@ function OfflineLeadsContent() {
                       </a>
                     </td>
                     <td className="whitespace-nowrap">{sourceLabel(r.source)}</td>
-                    <td className="max-w-[22rem]">
-                      <button
-                        type="button"
-                        className="flex w-full items-start gap-1.5 text-left hover:underline"
-                        onClick={() => setChat({ waId: r.waId, name: r.client?.name || r.name })}
-                        title="Відкрити переписку"
-                      >
-                        <span className="relative mt-0.5 shrink-0 text-base leading-none">
-                          💬
-                          {r.waiting ? <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-pink-500" /> : null}
-                        </span>
-                        <span className="min-w-0">
-                          <span className="block truncate">
-                            {r.lastDirection === "out" ? <span className="text-gray-400">Ми: </span> : null}
-                            {r.lastText || "—"}
-                          </span>
-                          <span className="text-[10px] text-gray-400">
-                            {kyivDateLabel(r.lastAt)} {kyivTime(r.lastAt)} · {r.messageCount} пов.
-                            {!r.windowOpen ? " · вікно 24 год закрите" : ""}
-                          </span>
-                        </span>
-                      </button>
+                    <td className="text-center">
+                      {(() => {
+                        // Як колонка «Inst» в онлайн-лідах: кількість повідомлень, рожевий — клієнт чекає відповіді
+                        const total = r.messageCount;
+                        const outgoing = total - r.incomingCount;
+                        const pillColor =
+                          total === 0 ? "bg-gray-200 text-gray-900" : r.waiting ? "bg-pink-500 text-white" : "bg-[#2AABEE] text-white";
+                        const last = `${kyivDateLabel(r.lastAt)} ${kyivTime(r.lastAt)}`;
+                        return (
+                          <button
+                            type="button"
+                            className={`inline-flex h-4 min-w-[1.25rem] items-center justify-center rounded-full px-1.5 text-[11px] leading-none tabular-nums ${pillColor}`}
+                            title={`${r.waiting ? "Клієнт чекає відповіді. " : ""}Вхідні: ${r.incomingCount}, вихідні: ${outgoing}. Останнє повідомлення: ${last}${
+                              r.windowOpen ? "" : " (24 год минуло — писати з WhatsApp салону)"
+                            }. Відкрити переписку`}
+                            onClick={() => setChat({ waId: r.waId, name: r.client?.name || r.name })}
+                          >
+                            {total}
+                          </button>
+                        );
+                      })()}
                     </td>
                     <td className="whitespace-nowrap">
                       {r.request ? (
