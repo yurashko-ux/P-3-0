@@ -45,6 +45,7 @@ import {
   formatDateDDMMYYHHMM,
 } from "./direct-client-table-formatters";
 import { DirectClientTableRow } from "./DirectClientTableRow";
+import { DirectFooterTodayBar } from "./DirectFooterTodayBar";
 import {
   DirectClientTableRowProvider,
   type DirectClientTableRowContextValue,
@@ -2452,11 +2453,13 @@ export function DirectClientTable({
         </div>
       </div>
 
-      {/* Футер таблиці: візуальна смуга як раніше; KPI без даних — див. /admin/direct/stats */}
+      {/* Футер таблиці: підсумки сьогоднішнього дня з журналу Kresco; повні KPI — /admin/direct/stats */}
       <div
-        className="fixed bottom-0 left-0 right-0 z-10 bg-gray-200 min-h-[40px] py-0.5 px-2 border-t border-gray-300"
-        aria-label="Футер Direct (без даних)"
-      />
+        className="fixed bottom-0 left-0 right-0 z-10 bg-gray-200 min-h-[40px] py-0.5 px-2 border-t border-gray-300 flex items-center text-xs"
+        aria-label="Футер Direct: підсумки дня"
+      >
+        <DirectFooterTodayBar hideFinances={hideFinances} />
+      </div>
     </div>
   );
 }
