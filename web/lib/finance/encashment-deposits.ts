@@ -32,7 +32,7 @@ function monthKey(year: number, month: number): string {
   return `${year}-${String(month).padStart(2, "0")}`;
 }
 
-function isVisitMonthMode(year: number, month: number): boolean {
+export function isVisitMonthMode(year: number, month: number): boolean {
   if (year !== DEPOSITS_IN_VISIT_MONTH_FROM.year) return year > DEPOSITS_IN_VISIT_MONTH_FROM.year;
   return month >= DEPOSITS_IN_VISIT_MONTH_FROM.month;
 }

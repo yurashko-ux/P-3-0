@@ -13,7 +13,7 @@ import {
   getDepositsAttributedToMonth,
   type DepositAttributedItem,
 } from "@/lib/altegio/deposit-attribution";
-import { getEncashmentDeposits, type EncashmentDepositLine } from "@/lib/finance/encashment-deposits";
+import { getEncashmentDeposits, isVisitMonthMode, type EncashmentDepositLine } from "@/lib/finance/encashment-deposits";
 import { revenueWeightedUsdWorkingRate } from "@/lib/fx/monthly-rate";
 import { fetchHairReceiptsUah } from "@/lib/altegio/inventory";
 import { getLeadsMonthStats, type LeadsMonthStats } from "@/lib/finance/leads-month-stats";
@@ -1128,6 +1128,15 @@ export default async function FinanceReportPage({
 
   const warehouseBalanceSourceLabel = getWarehouseBalanceSourceLabel(warehouseBalanceSource);
 
+  // Оборот з 11.2026: лише продажі — послуги + товари. Завдаток — гроші наперед, а не продаж:
+  // в оборот він потрапляє через оплачену ним послугу в місяці візиту.
+  // До 11.2026 — оборот Altegio як є (з поповненнями завдатків).
+  const turnoverTotal = summary
+    ? isVisitMonthMode(selectedYear, selectedMonth)
+      ? Math.round(((summary.totals.services || 0) + (summary.totals.goods || 0)) * 100) / 100
+      : summary.totals.total
+    : 0;
+
   // Дані для компактного дашборду (використовуємо ті ж формули, що й у секції "Прибуток")
   const servicesDashboard = summary?.totals.services || 0;
   const goodsRevenueDashboard = summary?.totals.goods || 0;
@@ -1283,16 +1292,24 @@ export default async function FinanceReportPage({
                   </thead>
                   <tbody>
                     {(() => {
-                      const turnover = summary.totals.total || 1; // За 100% беремо Оборот
+                      const turnover = turnoverTotal || 1; // За 100% беремо Оборот
                       const calculatePercent = (value: number) => turnover > 0 ? (value / turnover * 100).toFixed(1) : "0.0";
                       
                       return (
                         <>
                           <tr className="bg-cyan-200">
                             <td className="font-medium whitespace-nowrap px-1 sm:px-2 py-1">Оборот (Виручка)</td>
-                            <td className="text-right text-xs font-bold whitespace-nowrap px-1 sm:px-2 py-1">{formatMoney(summary.totals.total)} грн.</td>
+                            <td className="text-right text-xs font-bold whitespace-nowrap px-1 sm:px-2 py-1">{formatMoney(turnoverTotal)} грн.</td>
                             <td className="text-right text-xs font-semibold whitespace-nowrap px-1 sm:px-2 py-1">100.0%</td>
                           </tr>
+                          {/* Депозити з 11.2026: завдатки місяця, не використані в записах цього місяця. Довідково — не в обороті й без % */}
+                          {isVisitMonthMode(selectedYear, selectedMonth) && (
+                            <tr className="bg-cyan-50">
+                              <td className="font-medium whitespace-nowrap px-1 sm:px-2 py-1">Депозити</td>
+                              <td className="text-right text-xs font-bold whitespace-nowrap px-1 sm:px-2 py-1">{formatMoney(deposits || 0)} грн.</td>
+                              <td className="px-1 sm:px-2 py-1" />
+                            </tr>
+                          )}
                           <tr className="bg-blue-100">
                             <td className="font-medium whitespace-nowrap px-1 sm:px-2 py-1">Послуги</td>
                             <td className="text-right text-xs font-bold whitespace-nowrap px-1 sm:px-2 py-1">{formatMoney(summary.totals.services)} грн.</td>
