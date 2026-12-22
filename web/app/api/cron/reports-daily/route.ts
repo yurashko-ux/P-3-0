@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getPreviousKyivDay, getTodayKyiv } from "@/lib/direct-stats-config";
 import { deliverDailyReport } from "@/lib/reports/delivery";
 import { deliverDueMarketingReports } from "@/lib/reports/marketing-delivery";
+import { checkMediaPlan } from "@/lib/reports/media-plan";
 import { kvRead, kvWrite } from "@/lib/kv";
 
 export const runtime = "nodejs";
@@ -159,6 +160,16 @@ export async function POST(req: NextRequest) {
           return { ok: false, skipped: "error", chatId: null, items: [], error: message };
         })
       : { ok: true, skipped: "disabled", chatId: null, items: [] };
+    // Окремо від звіту: збій перевірки медіаплану не має зупинити щоденний звіт.
+    await checkMediaPlan({
+      today: now.kyivDay,
+      nowMinutes: now.hours * 60 + now.minutes,
+    }).catch((err: unknown) => {
+      console.error(
+        "[cron/reports-daily] Медіаплан:",
+        err instanceof Error ? err.message : String(err),
+      );
+    });
     const scheduleRaw = await kvRead.getRaw(DAILY_REPORT_SCHEDULE_KEY);
     const schedule =
       parseDailyReportTime(scheduleRaw) ?? parseDailyReportTime(DEFAULT_DAILY_REPORT_TIME);

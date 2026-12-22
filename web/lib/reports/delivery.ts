@@ -19,7 +19,7 @@ export type DeliverDailyReportResult = {
   deliveries: Array<{ chatId: number; name: string | null; ok: boolean; error?: string }>;
 };
 
-async function logOutgoing(payload: object) {
+export async function logReportsOutgoing(payload: object) {
   try {
     await kvWrite.lpush(
       "reports:telegram:outgoing",
@@ -89,7 +89,7 @@ export async function deliverDailyReport(options?: {
       }
       result.sent += 1;
       result.deliveries.push({ chatId, name, ok: true });
-      await logOutgoing({
+      await logReportsOutgoing({
         event: "daily_report_sent",
         kyivDay: data.kyivDay,
         chatId,
@@ -101,7 +101,7 @@ export async function deliverDailyReport(options?: {
       const msg = err instanceof Error ? err.message : String(err);
       result.errors.push(`${name || "chat"} (${chatId}): ${msg}`);
       result.deliveries.push({ chatId, name, ok: false, error: msg });
-      await logOutgoing({
+      await logReportsOutgoing({
         event: "daily_report_sent",
         kyivDay: data.kyivDay,
         chatId,

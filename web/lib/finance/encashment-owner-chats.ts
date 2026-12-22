@@ -89,7 +89,7 @@ export async function getEncashmentOwnerChatIds(): Promise<number[]> {
     return [...new Set(developerChatIds)];
   }
 
-  const appUserTestChatIds = await getEncashmentTestChatIdsFromAppUsers();
+  const appUserTestChatIds = await getMykolayChatIdsFromAppUsers();
   if (appUserTestChatIds.length > 0) {
     return [...new Set(appUserTestChatIds)];
   }
@@ -99,7 +99,7 @@ export async function getEncashmentOwnerChatIds(): Promise<number[]> {
   return [...new Set(directMasterChatIds)];
 }
 
-async function getEncashmentTestChatIdsFromAppUsers(): Promise<number[]> {
+export async function getMykolayChatIdsFromAppUsers(): Promise<number[]> {
   const users = await prisma.appUser.findMany({
     where: { isActive: true },
     select: {
