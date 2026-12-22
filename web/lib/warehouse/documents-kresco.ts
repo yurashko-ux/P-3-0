@@ -14,6 +14,7 @@ import { Prisma } from "@prisma/client";
 import { missingPaymentFields, normalizeSupplierName, parsePaymentPlan, settleIntakePayment } from "@/lib/finance/supplier-debt";
 import { applyPostedWarehouseDocument } from "./stock";
 import { requireUsdUahRate } from "./fx";
+import { assignProductBarcode, normalizeBarcode } from "./scan-lookup";
 import { ensureGroupAltegioCategory } from "./catalog";
 import { altegioCategoryIdForKrescoWrite } from "./merge-khvosty";
 import { getEnabledCurrencyCodes } from "./currencies";
@@ -559,6 +560,8 @@ export async function createGoodsIntake(input: {
     currencyCode?: string;
     /** Ціна продажу, грн — у чернетці пишемо в картку Kresco, в Altegio — при проведенні */
     salePrice?: number;
+    /** Штрихкод виробника зі скану — прив'язуємо до картки (властивість картки, як ціна продажу) */
+    barcode?: string;
   }>;
   /**
    * Чернетка: можна зберегти неповною; нові картки лише в Kresco, собівартість товарів не міняємо,
@@ -595,6 +598,7 @@ export async function createGoodsIntake(input: {
         price: Number(line.price) || 0,
         currencyCode: lineCur,
         salePrice: Number(line.salePrice) || 0,
+        barcode: normalizeBarcode(line.barcode),
       };
     })
     // Чернетка тримає й неповні рядки — аби був товар
@@ -604,6 +608,24 @@ export async function createGoodsIntake(input: {
   for (const line of rawLines) {
     if (!enabled.includes(line.currencyCode)) {
       throw new Error(`Валюта ${line.currencyCode} не увімкнена. Увімкніть її в розділі Валюти.`);
+    }
+  }
+
+  // Штрихкод виробника не може належати двом карткам — перевіряємо до створення карток і документа
+  const scannedBarcodes = rawLines.filter((l) => l.barcode).map((l) => l.barcode as string);
+  if (new Set(scannedBarcodes).size !== scannedBarcodes.length) {
+    throw new Error("Один штрихкод виробника стоїть у двох рядках прийомки — об'єднайте їх");
+  }
+  if (scannedBarcodes.length) {
+    const owners = await prisma.warehouseProduct.findMany({
+      where: { barcode: { in: scannedBarcodes } },
+      select: { id: true, title: true, sku: true, barcode: true },
+    });
+    for (const line of rawLines) {
+      const owner = owners.find((o) => o.barcode === line.barcode);
+      if (owner && owner.id !== line.productId) {
+        throw new Error(`Штрихкод ${line.barcode} уже прив'язаний до «${owner.title}» (№${owner.sku ?? "—"})`);
+      }
     }
   }
 
@@ -698,6 +720,7 @@ export async function createGoodsIntake(input: {
         },
       });
     }
+    if (line.barcode) await assignProductBarcode(product.id, line.barcode);
     prepared.push({
       productId: product.id,
       altegioGoodId: product.altegioGoodId,

@@ -188,6 +188,20 @@ export default function WarehouseDocumentDetailPage({ params }: { params: { id: 
               </span>
             </InfoRow>
           )}
+          {data.type === "intake" && (data.lines || []).length > 0 && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              <a
+                className={tintButtonClass()}
+                style={{ background: "#e8f5e9" }}
+                href={`/print/labels?doc=${data.id}`}
+                target="_blank"
+                rel="noreferrer"
+                title="QR-етикетки на товари цієї прийомки: стільки, скільки штук у рядках"
+              >
+                Друк етикеток
+              </a>
+            </div>
+          )}
           {(postable || (isDraft && data.type === "intake")) && (
             <div className="flex flex-wrap gap-2 pt-1">
               {postable && (

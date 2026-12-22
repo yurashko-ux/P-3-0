@@ -1,7 +1,8 @@
 "use client";
 
 // Етикетки з QR для термопринтера. Відкривається з Каталогу («Друк етикеток») або з картки товару.
-// /print/labels?skus=<номер>,<номер> або вибір із localStorage (WAREHOUSE_LABEL_SELECTION_KEY).
+// /print/labels?skus=<номер>,<номер>, ?doc=<id прийомки> (кількість = к-сть у рядках)
+// або вибір із localStorage (WAREHOUSE_LABEL_SELECTION_KEY).
 // Одна етикетка = одна сторінка друку розміром з етикетку; друк через драйвер принтера (⌘P / Ctrl+P).
 // Сторінка поза /admin, щоб без панелі розділів; дані — з API Складу (потрібна авторизація в Креско).
 
@@ -91,8 +92,10 @@ function Label({ product, sizeId, svg }: { product: LabelProduct; sizeId: LabelS
   );
 }
 
-function readSelection(): { ids: string[]; skus: number[] } {
+function readSelection(): { ids: string[]; skus: number[]; documentId?: string } {
   const params = new URLSearchParams(window.location.search);
+  const documentId = (params.get("doc") || "").trim();
+  if (documentId) return { ids: [], skus: [], documentId };
   const skus = (params.get("skus") || "")
     .split(",")
     .map((s) => Number(s.trim()))
@@ -119,7 +122,7 @@ export default function PrintLabelsPage() {
     const saved = window.localStorage.getItem(WAREHOUSE_LABEL_SIZE_KEY) as LabelSizeId | null;
     if (saved && saved in LABEL_SIZES) setSizeId(saved);
     const selection = readSelection();
-    if (!selection.ids.length && !selection.skus.length) {
+    if (!selection.ids.length && !selection.skus.length && !selection.documentId) {
       setError("Не вибрано жодної картки. Відкрийте Склад → Каталог товарів, позначте картки й натисніть «Друк етикеток».");
       setProducts([]);
       return;
@@ -132,12 +135,19 @@ export default function PrintLabelsPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(selection),
         });
-        const json = (await res.json().catch(() => null)) as { ok?: boolean; products?: LabelProduct[]; error?: string } | null;
+        const json = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          products?: LabelProduct[];
+          copies?: Record<string, number> | null;
+          error?: string;
+        } | null;
         if (!res.ok || !json?.ok) throw new Error(json?.error || `Помилка ${res.status}`);
         const list = json.products || [];
         console.log("[print/labels] Картки для етикеток", list.length);
         setProducts(list);
-        setCopies(Object.fromEntries(list.map((p) => [p.id, defaultCopies(p)])));
+        // З прийомки — стільки етикеток, скільки штук прийшло; інакше — за залишком
+        const fromDoc = json.copies || null;
+        setCopies(Object.fromEntries(list.map((p) => [p.id, fromDoc?.[p.id] ?? defaultCopies(p)])));
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
         setProducts([]);
@@ -184,10 +194,12 @@ export default function PrintLabelsPage() {
         </button>
         <span className="lb-hint">
           У вікні друку: принтер етикеток, розмір паперу як у етикетки ({size.label}), масштаб 100%, поля «Немає».
-          Кількість під кожною етикеткою: волосся — 1, товари — скільки штук на складі.
+          Кількість під кожною етикеткою: з прийомки — скільки штук прийшло; інакше волосся — 1, товари — скільки на складі.
         </span>
         {withoutSku > 0 ? (
-          <span className="lb-warn">Карток без номера: {withoutSku} — для них етикетку не друкуємо.</span>
+          <span className="lb-warn">
+            Карток без номера: {withoutSku} — для них етикетку не друкуємо. Нові картки прийомки отримують номер після проведення.
+          </span>
         ) : null}
         {error ? <span className="lb-warn">{error}</span> : null}
       </div>

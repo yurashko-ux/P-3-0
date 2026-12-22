@@ -1,5 +1,6 @@
 // Дані для етикеток з QR і для картки товару за сканом.
-// POST { ids?: string[], skus?: number[] } → картки з залишками по складах.
+// POST { ids?: string[], skus?: number[], documentId?: string } → картки з залишками по складах.
+// documentId — прийомка: картки її рядків і copies = кількість у рядку (етикетки на всю прийомку).
 // Один запит до БД (картки + залишки + група), без звернень до Altegio.
 
 import { NextRequest, NextResponse } from "next/server";
@@ -15,13 +16,32 @@ export async function POST(req: NextRequest) {
   if (auth instanceof NextResponse) return auth;
 
   try {
-    const body = (await req.json().catch(() => ({}))) as { ids?: unknown; skus?: unknown };
+    const body = (await req.json().catch(() => ({}))) as { ids?: unknown; skus?: unknown; documentId?: unknown };
+    const documentId = typeof body.documentId === "string" ? body.documentId.trim() : "";
+    let copies: Record<string, number> | null = null;
+    let docIds: string[] = [];
+    if (documentId) {
+      const lines = await prisma.warehouseDocumentLine.findMany({
+        where: { documentId },
+        select: { productId: true, quantity: true },
+      });
+      copies = {};
+      for (const line of lines) {
+        const qty = Math.max(0, Math.round(Number(line.quantity) || 0));
+        copies[line.productId] = (copies[line.productId] || 0) + Math.max(qty, 1);
+      }
+      docIds = Object.keys(copies);
+      if (docIds.length === 0) {
+        return NextResponse.json({ ok: false, error: "У документі немає рядків" }, { status: 400 });
+      }
+    }
     const ids = Array.isArray(body.ids)
       ? body.ids.map((v) => String(v || "").trim()).filter(Boolean).slice(0, MAX_PRODUCTS)
       : [];
     const skus = Array.isArray(body.skus)
-      ? body.skus.map((v) => Number(v)).filter((n) => Number.isSafeInteger(n) && n > 0).slice(0, MAX_PRODUCTS)
+      ? body.skus.map((v) => Number(v)).filter((n) => Number.isSafeInteger(n) && n > 0 && n <= 2147483647).slice(0, MAX_PRODUCTS)
       : [];
+    ids.push(...docIds);
     if (ids.length === 0 && skus.length === 0) {
       return NextResponse.json({ ok: false, error: "Не вибрано жодної картки" }, { status: 400 });
     }
@@ -80,9 +100,9 @@ export async function POST(req: NextRequest) {
     });
 
     console.log(
-      `[api/admin/warehouse/labels] Запит етикеток: ids=${ids.length} skus=${skus.length} знайдено=${products.length}`,
+      `[api/admin/warehouse/labels] Запит етикеток: ids=${ids.length} skus=${skus.length} doc=${documentId || "—"} знайдено=${products.length}`,
     );
-    return NextResponse.json({ ok: true, products });
+    return NextResponse.json({ ok: true, products, copies });
   } catch (err) {
     console.error("[api/admin/warehouse/labels] POST error:", err);
     return NextResponse.json(

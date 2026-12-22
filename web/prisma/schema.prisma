@@ -2010,6 +2010,8 @@ model WarehouseProduct {
   color         String?
   weightGrams   Float?
   altegioGoodId Int?     @unique
+  /// Штрихкод виробника (EAN/UPC); сканер знаходить товар за ним без QR-етикетки Kresco
+  barcode       String?  @unique
   isActive      Boolean  @default(true)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt

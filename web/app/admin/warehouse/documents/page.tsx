@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WarehouseCreateButton } from "../_components/WarehouseCreateButton";
+import { ScanInput } from "../_components/ScanInput";
 import { IntakePaymentFields, type IntakePaymentValue } from "./IntakePaymentFields";
 import { ReconciledDot } from "@/app/admin/finance/cash/ReconciledDot";
 import {
@@ -975,8 +976,19 @@ function GoodsForm({
     price: string;
     currencyCode: string;
     salePrice: string;
+    /** Штрихкод виробника зі скану — прив'яжеться до картки при збереженні */
+    barcode: string;
   };
-  const emptyLine: Line = { productId: "", title: "", groupId: "", quantity: "1", price: "", currencyCode: defaultCur, salePrice: "" };
+  const emptyLine: Line = {
+    productId: "",
+    title: "",
+    groupId: "",
+    quantity: "1",
+    price: "",
+    currencyCode: defaultCur,
+    salePrice: "",
+    barcode: "",
+  };
   // У рядку збережено ціну з часткою доставки — повертаємо ціну закупки без неї
   const initialDelivery = Number(initial?.deliveryAmount) || 0;
   const initialDocTotal = (initial?.lines || []).reduce(
@@ -994,6 +1006,7 @@ function GoodsForm({
     price: numText(Math.round(((Number(line.costInDocumentCurrency ?? line.costPerUnit) || 0) / deliveryFactor) * 10000) / 10000),
     currencyCode: Number(line.costUsd) > 0 ? "USD" : defaultCur,
     salePrice: numText(line.product?.salePrice),
+    barcode: String(line.product?.barcode || ""),
   }));
   const [storageId, setStorageId] = useState<string>(initial?.toStorageId || storages[0]?.id || "");
   const [title, setTitle] = useState<string>(initial?.title || "");
@@ -1022,6 +1035,78 @@ function GoodsForm({
     setLines(next);
   };
 
+  const isEmptyLine = (l: Line) => !l.productId && !l.title.trim() && !l.barcode;
+  // Актуальні рядки для повідомлення після скану (оновлювач setLines React виконує пізніше)
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+
+  /**
+   * Скан у прийомці: наявна картка → +1 до її рядка (або новий рядок);
+   * незнайомий штрихкод виробника → новий рядок зі штрихкодом: впишіть назву й групу
+   * або знайдіть картку пошуком у рядку — штрихкод прив'яжеться до неї при збереженні.
+   */
+  const handleScan = async (raw: string): Promise<{ tone: "ok" | "warn" | "error"; text: string }> => {
+    const res = await fetch(`/api/admin/warehouse/scan?code=${encodeURIComponent(raw)}`, { credentials: "include" });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.ok) throw new Error(json?.error || `Помилка ${res.status}`);
+    const product = json.product as (ProductHit & { barcode?: string | null; isActive?: boolean }) | null;
+
+    if (product) {
+      const current = linesRef.current.find((l) => l.productId === product.id);
+      const resultText = current
+        ? `+1 «${product.title}» — тепер ${(Number(current.quantity) || 0) + 1}`
+        : `Додано «${product.title}»`;
+      setLines((prev) => {
+        const at = prev.findIndex((l) => l.productId === product.id);
+        if (at >= 0) {
+          const next = [...prev];
+          const qty = (Number(next[at].quantity) || 0) + 1;
+          next[at] = { ...next[at], quantity: String(qty) };
+          return next;
+        }
+        const g = groups.find((x) => x.id === (product.groupId || ""));
+        const hair = Boolean(product.isHair || g?.isHair);
+        const line: Line = {
+          ...emptyLine,
+          productId: product.id,
+          title: product.title,
+          groupId: product.groupId || "",
+          price: product.costPerUnit ? String(product.costPerUnit) : "",
+          salePrice: numText(product.salePrice),
+          currencyCode: hair && currencies.includes("USD") ? "USD" : defaultCur,
+        };
+        // Порожній перший рядок займаємо, а не тягнемо за собою
+        return prev.length === 1 && isEmptyLine(prev[0]) ? [line] : [...prev, line];
+      });
+      console.log("[warehouse/intake] Скан", { productId: product.id, matchedBy: json.matchedBy });
+      return { tone: "ok", text: resultText };
+    }
+
+    if (json.barcode) {
+      const barcode = String(json.barcode);
+      const existed = linesRef.current.some((l) => l.barcode === barcode);
+      setLines((prev) => {
+        const at = prev.findIndex((l) => l.barcode === barcode);
+        if (at >= 0) {
+          const next = [...prev];
+          next[at] = { ...next[at], quantity: String((Number(next[at].quantity) || 0) + 1) };
+          return next;
+        }
+        const line: Line = { ...emptyLine, barcode };
+        return prev.length === 1 && isEmptyLine(prev[0]) ? [line] : [...prev, line];
+      });
+      return existed
+        ? { tone: "ok", text: `+1 до нового штрихкоду ${barcode}` }
+        : {
+            tone: "warn",
+            text: `Штрихкод ${barcode} ще не знайомий: впишіть назву й групу або знайдіть картку пошуком у рядку`,
+          };
+    }
+
+    if (json.kind === "sku") return { tone: "error", text: "Товар з цієї етикетки не знайдено в каталозі" };
+    return { tone: "error", text: `Не схоже на код товару: «${raw.slice(0, 40)}»` };
+  };
+
   return (
     <form
       id={FORM_ID}
@@ -1046,6 +1131,7 @@ function GoodsForm({
             price: Number(line.price) || 0,
             currencyCode: line.currencyCode || defaultCur,
             salePrice: Number(line.salePrice) || 0,
+            barcode: line.barcode || undefined,
           })),
         });
       }}
@@ -1088,6 +1174,7 @@ function GoodsForm({
         <p className="text-[10px] text-gray-500">
           Валюта собівартості — біля ціни в рядку. Для груп «хвости / волосся» за замовчуванням USD (денний курс).
         </p>
+        <ScanInput onScan={handleScan} tint={tint} />
         {lines.map((line, idx) => (
           <div key={idx} className="space-y-2 rounded-xl border border-gray-200 bg-white p-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1184,6 +1271,11 @@ function GoodsForm({
                 />
               </label>
               {line.productId ? <span className="text-[10px] text-green-700">наявна картка</span> : null}
+              {line.barcode ? (
+                <span className="text-[10px] text-gray-500" title="Штрихкод виробника — прив'яжеться до картки при збереженні">
+                  штрихкод {line.barcode}
+                </span>
+              ) : null}
             </div>
           </div>
         ))}
