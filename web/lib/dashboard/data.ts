@@ -355,7 +355,9 @@ export async function loadDashboard(from: string, to: string): Promise<Dashboard
   let paidBank = 0;
   let paidDeposit = 0;
   let paidUnknown = 0;
-  let debt = 0;
+  // Недоплату рахуємо по візиту (клієнт + день), а не по чеку: у візиті до кількох майстрів Altegio
+  // часто пише оплату товару на інший запис того ж візиту — по чеках це хибна «недоплата» + «переплата».
+  const checkedByVisit = new Map<string, { sum: number; paid: number }>();
   let goodsCost = 0;
   let hairCost = 0;
   let missingCostLines = 0;
@@ -418,7 +420,10 @@ export async function loadDashboard(from: string, to: string): Promise<Dashboard
       }
       for (const [title, amount] of byTitle) group.payments.set(title, (group.payments.get(title) || 0) + amount);
       group.hasCheck = true;
-      if (sum - paidHere > 0.5) debt += sum - paidHere;
+      const checked = checkedByVisit.get(groupKey) || { sum: 0, paid: 0 };
+      checked.sum += sum;
+      checked.paid += paidHere;
+      checkedByVisit.set(groupKey, checked);
 
       for (const g of checkout.goodLines) {
         const quantity = Number(g.quantity) || 0;
@@ -479,6 +484,9 @@ export async function loadDashboard(from: string, to: string): Promise<Dashboard
     group.statuses.push(status);
     if (!isConsultation(row)) group.isConsultation = false;
   }
+
+  let debt = 0;
+  for (const checked of checkedByVisit.values()) if (checked.sum - checked.paid > 0.5) debt += checked.sum - checked.paid;
 
   let paidVisits = 0;
   const allRows: DashboardVisitRow[] = [];
