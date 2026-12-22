@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { WarehouseCreateButton } from "../_components/WarehouseCreateButton";
+import { normalizeSearchInput } from "@/lib/warehouse/label-code";
+import { openLabelPrint } from "@/lib/warehouse/label-print";
 import {
   Banner,
   PrettySelect,
@@ -36,7 +38,13 @@ type Product = {
   costPerUnit: number;
   salePrice: number;
   group: { id: string; title: string } | null;
+  stocks?: Array<{ quantity: number }>;
 };
+
+function stockTotalOf(p: Product): number {
+  const total = (p.stocks || []).reduce((sum, s) => sum + (Number(s.quantity) || 0), 0);
+  return Math.round(total * 1000) / 1000;
+}
 
 function formatMoney(value: number): string {
   return new Intl.NumberFormat("uk-UA", { maximumFractionDigits: 0 }).format(Math.round(value || 0));
@@ -64,6 +72,8 @@ export default function WarehouseCatalogPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
+  /** Картки, позначені для друку етикеток з QR */
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
 
   const [newTitle, setNewTitle] = useState("");
   const [newGroupId, setNewGroupId] = useState("");
@@ -126,6 +136,21 @@ export default function WarehouseCatalogPage() {
   };
 
   const hairCount = products.filter((p) => p.isHair).length;
+  const allVisibleSelected = products.length > 0 && products.every((p) => selected.has(p.id));
+  const toggleOne = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const toggleAllVisible = () =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) products.forEach((p) => next.delete(p.id));
+      else products.forEach((p) => next.add(p.id));
+      return next;
+    });
   const selectedGroup = groups.find((g) => g.id === groupId);
 
   return (
@@ -159,7 +184,13 @@ export default function WarehouseCatalogPage() {
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-2 pb-2">
-        <input className={`${fieldBaseClass} w-56 max-w-full`} placeholder="Пошук: код, назва…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input
+          className={`${fieldBaseClass} w-56 max-w-full`}
+          placeholder="Пошук: код, назва або скан QR…"
+          value={q}
+          // Скан етикетки (посилання /w/<номер>, за будь-якої розкладки) → номер товару
+          onChange={(e) => setQ(normalizeSearchInput(e.target.value))}
+        />
         <div className="w-52 max-w-full">
           <PrettySelect
             value={groupId}
@@ -176,6 +207,21 @@ export default function WarehouseCatalogPage() {
             void load();
           }}
         />
+        <button
+          type="button"
+          className={tintButtonClass()}
+          style={{ background: "#e8f5e9" }}
+          disabled={selected.size === 0}
+          title="Етикетки з QR для термопринтера: волосся — по 1, товари — скільки штук на складі"
+          onClick={() => openLabelPrint(Array.from(selected))}
+        >
+          Друк етикеток{selected.size ? ` (${selected.size})` : ""}
+        </button>
+        {selected.size > 0 ? (
+          <button type="button" className={ghostButtonClass} onClick={() => setSelected(new Set())}>
+            Зняти вибір
+          </button>
+        ) : null}
         <p className="min-w-[220px] flex-1 text-[10px] leading-snug text-gray-500">
           № = id Altegio. Ціна продажу = поле <code>cost</code>, собівартість = <code>actual_cost</code>, вага = <code>netto</code>.
           Після деплою натисніть «Оновити з Altegio» на вкладці Залишки.
@@ -191,11 +237,20 @@ export default function WarehouseCatalogPage() {
         <table className={tableClass}>
           <thead className="sticky top-0 z-10">
             <tr className={theadRowClass}>
+              <th className={`${thClass} w-6 bg-gray-50`}>
+                <input
+                  type="checkbox"
+                  aria-label="Вибрати всі картки для друку етикеток"
+                  checked={allVisibleSelected}
+                  onChange={toggleAllVisible}
+                />
+              </th>
               <th className={`${thClass} bg-gray-50`}>№</th>
               <th className={`${thClass} bg-gray-50`}>Назва</th>
               <th className={`${thClass} bg-gray-50`}>Група</th>
               <th className={`${thClass} bg-gray-50`}>Довжина</th>
               <th className={`${thClass} bg-gray-50`}>Вага</th>
+              <th className={`${thClass} bg-gray-50 text-right`}>Залишок</th>
               <th className={`${thClass} bg-gray-50 text-right`}>Собівартість</th>
               <th className={`${thClass} bg-gray-50 text-right`}>Ціна продажу</th>
               <th className={`${thClass} bg-gray-50 text-right`}>Націнка</th>
@@ -209,7 +264,23 @@ export default function WarehouseCatalogPage() {
               const markup = markupOf(sale, cost);
               return (
                 <tr key={p.id} className={`${trClass} hover:bg-slate-50`}>
-                  <td className={`${tdClass} tabular-nums text-gray-500`}>{p.sku ?? "—"}</td>
+                  <td className={tdClass}>
+                    <input
+                      type="checkbox"
+                      aria-label={`Вибрати «${p.title}» для друку етикетки`}
+                      checked={selected.has(p.id)}
+                      onChange={() => toggleOne(p.id)}
+                    />
+                  </td>
+                  <td className={`${tdClass} tabular-nums text-gray-500`}>
+                    {p.sku ? (
+                      <a className="hover:text-blue-700 hover:underline" href={`/admin/warehouse/p/${p.sku}`}>
+                        {p.sku}
+                      </a>
+                    ) : (
+                      "—"
+                    )}
+                  </td>
                   <td className={`${tdClass} font-medium text-gray-900`}>
                     {p.title}
                     {p.isHair ? <span className="ml-1 font-normal text-amber-700">волосся</span> : null}
@@ -217,6 +288,9 @@ export default function WarehouseCatalogPage() {
                   <td className={`${tdClass} text-gray-700`}>{p.group?.title || "—"}</td>
                   <td className={`${tdClass} text-gray-700`}>{p.lengthCm ? `${p.lengthCm} см` : "—"}</td>
                   <td className={`${tdClass} text-gray-700`}>{formatWeight(p.weightGrams)}</td>
+                  <td className={`${tdClass} text-right tabular-nums text-gray-700`}>
+                    {stockTotalOf(p) ? stockTotalOf(p).toLocaleString("uk-UA") : "—"}
+                  </td>
                   <td className={`${tdClass} whitespace-nowrap text-right tabular-nums text-gray-600`}>
                     {cost > 0 ? `${formatMoney(cost)} грн` : "—"}
                   </td>

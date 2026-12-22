@@ -215,7 +215,8 @@ export async function listWarehouseCatalog(params: { q?: string; groupId?: strin
           }
         : {}),
     },
-    include: { group: true },
+    // Залишки — для колонки «Залишок» і кількості етикеток за замовчуванням
+    include: { group: true, stocks: { select: { quantity: true } } },
     orderBy: [{ sku: "asc" }, { title: "asc" }],
     take: 2000,
   });

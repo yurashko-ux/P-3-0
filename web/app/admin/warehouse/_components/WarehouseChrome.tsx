@@ -3,6 +3,7 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import { WarehouseNav } from "./WarehouseNav";
+import { normalizeSearchInput } from "@/lib/warehouse/label-code";
 
 type WarehouseSearchCtx = {
   searchDraft: string;
@@ -39,9 +40,10 @@ export function WarehouseChrome({ children }: { children: ReactNode }) {
             <input
               type="search"
               className="h-7 min-w-[160px] max-w-xs flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] text-gray-900 shadow-[0_1px_2px_rgba(15,23,42,0.05)] focus:border-blue-300 focus:outline-none"
-              placeholder="Пошук: код, назва…"
+              placeholder="Пошук: код, назва або скан QR…"
               value={searchDraft}
-              onChange={(e) => setSearchDraft(e.target.value)}
+              // Скан етикетки (посилання /w/<номер>, за будь-якої розкладки) → номер товару
+              onChange={(e) => setSearchDraft(normalizeSearchInput(e.target.value))}
               aria-label="Пошук залишків"
             />
           )}
