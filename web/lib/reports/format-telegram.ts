@@ -62,23 +62,14 @@ function formatActiveBasePeople(
   return `${countHtml}${namesHtml}`;
 }
 
-function formatLeadSourceCountLine(name: string, mark: string | null | undefined, count: number): string {
-  const markPart = (mark || "").trim() ? ` ${mark!.trim()}` : "";
-  return `👤 Ліди ${escapeTelegramHtml(name)}${markPart}: <b>${count}</b>`;
-}
-
 export function formatDailyReportTelegram(data: DailyOpsReportData): string {
   const missedNames = formatNameListForTelegram(data.callsMissedNames);
-  const leadSourceLines = [
-    `👤 Ліди Загалом: <b>${data.newLeadsCount}</b>`,
-    ...data.newLeadSourceCounts.map((row) => formatLeadSourceCountLine(row.name, row.mark, row.count)),
-    formatLeadSourceCountLine("Не визначено", null, data.newLeadsUndefinedCount),
-  ];
 
   return [
     `<b>📊 Щоденний звіт · ${formatKyivDateLabel(data.kyivDay)}</b>`,
     "────────────────",
-    ...leadSourceLines,
+    // Розбивку за джерелами у звіті не показуємо — лише загальну кількість.
+    `👤 Ліди Загалом: <b>${data.newLeadsCount}</b>`,
     `Записалось на консультацію: <b>${data.leadsRecordsCount}</b>`,
     `Прийшло на консультацію: <b>${data.consultationRealized}</b>`,
     `Нові клієнти: <b>${data.newClientsCount}</b>`,
