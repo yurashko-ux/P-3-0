@@ -1136,6 +1136,31 @@ export async function finalizePendingPaymentFromTelegram(params: {
   return { ok: true, skipped: false, result };
 }
 
+/**
+ * Атомарно позначає платіж як «створюється», щоб подвійне натискання або повторний коментар
+ * не створили два платежі в Altegio. false — платіж уже створюється або зведено.
+ */
+async function claimPaymentCreation(bankStatementItemId: string): Promise<boolean> {
+  const claim = await (prisma as any).bankAltegioPaymentMatch.updateMany({
+    where: {
+      bankStatementItemId,
+      altegioFinanceTransactionId: null,
+      status: { notIn: ["auto_matched", "manual_matched", "creating"] },
+    },
+    data: {
+      status: "creating",
+      matchType: "telegram",
+    },
+  });
+  if (claim.count === 0) {
+    console.log("[payment-reconciliation-telegram] Платіж уже створюється або зведено — пропускаємо", {
+      bankStatementItemId,
+    });
+    return false;
+  }
+  return true;
+}
+
 async function createExpenseAndNotifyTelegram(params: {
   bankStatementItemId: string;
   chatId: number;
@@ -2143,6 +2168,10 @@ export async function handleBankPaymentTelegramCallback(callback: {
       return true;
     }
 
+    if (!(await claimPaymentCreation(payload.bankStatementItemId))) {
+      await answerCallbackQuery(callback.id, { text: "Платіж уже створюється або зведено" }, botToken);
+      return true;
+    }
     const result = await createExpenseAndNotifyTelegram({
       bankStatementItemId: payload.bankStatementItemId,
       chatId,
@@ -2406,38 +2435,23 @@ export async function handleBankPaymentTelegramCallback(callback: {
         },
       });
 
-      const claim = await (prisma as any).bankAltegioPaymentMatch.updateMany({
-        where: {
-          bankStatementItemId: payload.bankStatementItemId,
-          altegioFinanceTransactionId: null,
-          status: { notIn: ["auto_matched", "manual_matched", "creating"] },
-        },
-        data: {
-          status: "creating",
-          matchType: "telegram",
-          reviewNote: `Створюємо платіж Altegio: ${purpose.title}`,
-        },
-      });
-      if (claim.count === 0) {
-        await answerCallbackQuery(callback.id, { text: "Платіж уже створюється або зведено" }, botToken);
-        return true;
-      }
-
-      console.log("[payment-reconciliation-telegram] Кнопка статті: створюємо платіж в Altegio", {
+      // Новий платіж: спершу пропонуємо коментар, створюємо в Altegio після «Без коментаря» або тексту коментаря.
+      console.log("[payment-reconciliation-telegram] Кнопка статті: пропонуємо коментар перед створенням", {
         bankStatementItemId: payload.bankStatementItemId,
         purposeTitle: purpose.title,
       });
-      await answerCallbackQuery(callback.id, { text: "Створюємо платіж в Altegio" }, botToken).catch((error) => {
-        console.warn("[payment-reconciliation-telegram] Не вдалося відповісти на кнопку, платіж все одно створюємо:", error instanceof Error ? error.message : String(error));
-      });
-      await createExpenseAndNotifyTelegram({
-        bankStatementItemId: payload.bankStatementItemId,
+      await answerCallbackQuery(callback.id, { text: "Статтю обрано" }, botToken);
+      await editMessageText(
         chatId,
-        comment: null,
-        createdAt: new Date(),
-        createdBy: callback.from?.username || callback.from?.id?.toString() || "telegram",
-        interactionMessageId: messageId,
-      });
+        messageId,
+        [
+          `Обрано: <b>${escapeHtml(purpose.title)}</b>`,
+          "",
+          "Додати коментар до платежу в Altegio або створити без коментаря?",
+        ].join("\n"),
+        { reply_markup: buildCommentOfferKeyboard(token) },
+        botToken,
+      );
       return true;
     }
 
@@ -2557,6 +2571,15 @@ export async function handleBankPaymentTelegramMessage(message: {
       updatedBy: message.from?.username || message.from?.id?.toString() || "telegram",
     });
   } else {
+    if (!(await claimPaymentCreation(wait.bankStatementItemId))) {
+      await sendMessage(
+        message.chat.id,
+        "Платіж уже створюється або зведено.",
+        {},
+        getPaymentReconciliationBotToken(),
+      );
+      return true;
+    }
     await createExpenseAndNotifyTelegram({
       bankStatementItemId: wait.bankStatementItemId,
       chatId: message.chat.id,
