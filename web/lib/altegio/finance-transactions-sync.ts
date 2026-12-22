@@ -68,6 +68,8 @@ export type SyncAltegioFinanceTransactionsResult = {
 
 const DELETED_CHECK_DAYS = 7;
 const DELETED_CHECK_LIMIT = 50;
+/** Нічна повна синхронізація: перевіряємо зниклі операції за весь період (переробка оплат заднім числом). */
+const DELETED_CHECK_LIMIT_FULL = 200;
 
 function resolveCompanyId(): string {
   const fromEnv = process.env.ALTEGIO_COMPANY_ID?.trim();
@@ -374,16 +376,19 @@ async function syncPaymentPurposes(companyId: string): Promise<number> {
 
 /**
  * Пошук віддає лише живі операції, тому видалені в Altegio лишались би в БД назавжди.
- * Рядки за останні дні, яких немає у відповіді, перевіряємо поодинці: позначаємо лише при 404 / deleted.
+ * Рядки, яких немає у відповіді, перевіряємо поодинці: позначаємо лише при 404 / deleted.
+ * Звичайний запуск — лише останні дні; нічний повний — весь період: оплату старого візиту
+ * можуть видалити й провести наново заднім числом, і стара інакше рахувалась би двічі (каса, чеки).
  */
 async function markRecentlyDeletedTransactions(params: {
   companyId: string;
   dateFrom: string;
   dateTo: string;
   seenAltegioIds: Set<number>;
+  fullRange: boolean;
 }): Promise<number> {
   const recentFrom = new Date(Date.now() - DELETED_CHECK_DAYS * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  const from = params.dateFrom > recentFrom ? params.dateFrom : recentFrom;
+  const from = params.fullRange || params.dateFrom > recentFrom ? params.dateFrom : recentFrom;
   const candidates: Array<{ id: string; altegioId: number }> = await (prisma as any).altegioFinanceTransaction.findMany({
     where: {
       companyId: params.companyId,
@@ -392,9 +397,16 @@ async function markRecentlyDeletedTransactions(params: {
       altegioId: { notIn: [...params.seenAltegioIds] },
     },
     select: { id: true, altegioId: true },
-    take: DELETED_CHECK_LIMIT,
+    orderBy: { kyivDay: "desc" },
+    take: params.fullRange ? DELETED_CHECK_LIMIT_FULL : DELETED_CHECK_LIMIT,
   });
   if (candidates.length === 0) return 0;
+  console.log("[altegio/finance-sync] Перевірка зниклих операцій", {
+    from,
+    to: params.dateTo,
+    fullRange: params.fullRange,
+    candidates: candidates.length,
+  });
   const { pruneDeletedAltegioFinanceCandidates } = await import("@/lib/bank/altegio-payment-reconcile");
   const alive = await pruneDeletedAltegioFinanceCandidates(candidates);
   return candidates.length - alive.length;
@@ -642,7 +654,13 @@ export async function syncAltegioFinanceTransactions(params: {
     }
 
     const removedInAltegio = reachedLastPage
-      ? await markRecentlyDeletedTransactions({ companyId, dateFrom, dateTo, seenAltegioIds })
+      ? await markRecentlyDeletedTransactions({
+          companyId,
+          dateFrom,
+          dateTo,
+          seenAltegioIds,
+          fullRange: dateFrom <= ALTEGIO_FINANCE_SYNC_START_DATE,
+        })
       : 0;
 
     const purposesSynced = params.syncPurposes === false ? 0 : await syncPaymentPurposes(companyId);
