@@ -2,7 +2,7 @@
 // Картка клієнта далі може змінитись — цей рядок не перераховується.
 
 import type { AuthContext } from "@/lib/auth-rbac";
-import { parseStaffIdsJson } from "@/lib/journal/line-staff";
+import { lineStaffKeys, parseStaffKey, staffKeyOf } from "@/lib/journal/staff-key";
 import { prisma } from "@/lib/prisma";
 
 export const FINANCE_OPERATION_METHODS = ["cash", "card", "deposit"] as const;
@@ -45,6 +45,8 @@ export type OperationLineSnapshot = {
   amount: number;
   staffName: string | null;
   altegioStaffId: number | null;
+  /** Працівник лише в Kresco (немає номера Altegio) */
+  teamMemberId?: string | null;
   sortOrder: number;
 };
 
@@ -109,13 +111,17 @@ export async function previewFinanceOperation(appointmentId: string): Promise<Op
     throw new Error("Запис не знайдено");
   }
 
-  const nameByStaff = new Map<number, string>();
+  // Ключ працівника: номер Altegio рядком або "tm:<id Kresco>"
+  const nameByStaff = new Map<string, string>();
   for (const participant of appointment.participants) {
-    if (participant.altegioStaffId > 0 && participant.staffName) {
-      nameByStaff.set(participant.altegioStaffId, participant.staffName);
-    }
+    const key = staffKeyOf(participant);
+    if (key && participant.staffName) nameByStaff.set(key, participant.staffName);
   }
-  const participantIds = appointment.participants.map((p) => p.altegioStaffId).filter((id) => id > 0);
+  const participantIds = appointment.participants.map((p) => staffKeyOf(p)).filter(Boolean);
+  const teamRows = await prisma.teamMember.findMany({ select: { id: true, altegioStaffId: true } });
+  const keyByTeamMember = new Map(
+    teamRows.map((t) => [t.id, staffKeyOf({ altegioStaffId: t.altegioStaffId, teamMemberId: t.id })]),
+  );
 
   const lines: OperationLineSnapshot[] = [];
   let sortOrder = 0;
@@ -123,9 +129,9 @@ export async function previewFinanceOperation(appointmentId: string): Promise<Op
   for (const line of appointment.lines) {
     const amount = money(line.cost);
     suggested = money(suggested + amount);
-    const explicit = parseStaffIdsJson(line.staffIdsJson);
+    const explicit = lineStaffKeys(line, keyByTeamMember);
     const staffIds = explicit.length > 0 ? explicit : participantIds;
-    const unique = [...new Set(staffIds.filter((id) => id > 0))];
+    const unique = [...new Set(staffIds.filter(Boolean))];
     if (unique.length === 0) {
       lines.push({
         title: line.title || "Послуга",
@@ -137,11 +143,13 @@ export async function previewFinanceOperation(appointmentId: string): Promise<Op
       continue;
     }
     for (const staffId of unique) {
+      const ref = parseStaffKey(staffId);
       lines.push({
         title: line.title || "Послуга",
         amount,
         staffName: nameByStaff.get(staffId) || null,
-        altegioStaffId: staffId,
+        altegioStaffId: ref.altegioStaffId,
+        ...(ref.teamMemberId ? { teamMemberId: ref.teamMemberId } : {}),
         sortOrder: sortOrder++,
       });
     }
@@ -213,6 +221,7 @@ export async function createFinanceOperation(
           amount: line.amount,
           staffName: line.staffName,
           altegioStaffId: line.altegioStaffId,
+          ...(line.teamMemberId ? { teamMemberId: line.teamMemberId } : {}),
           sortOrder: line.sortOrder,
         })),
       },

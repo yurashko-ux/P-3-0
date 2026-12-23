@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 
 export type HiddenStaffIndex = {
   altegioStaffIds: Set<number>;
+  /** Id прихованих карток Команди (для працівників лише в Kresco) */
+  teamMemberIds?: Set<string>;
   directMasterIds: Set<string>;
   /** Повне імʼя після нормалізації. */
   nameKeys: Set<string>;
@@ -33,7 +35,7 @@ function firstToken(name: string): string {
 
 export async function loadHiddenStaffIndex(): Promise<HiddenStaffIndex> {
   const rows = await prisma.teamMember.findMany({
-    select: { name: true, altegioStaffId: true, directMasterId: true, hiddenAt: true },
+    select: { id: true, name: true, altegioStaffId: true, directMasterId: true, hiddenAt: true },
   });
   const hidden = rows.filter((row) => row.hiddenAt != null);
   if (hidden.length === 0) return EMPTY;
@@ -47,11 +49,13 @@ export async function loadHiddenStaffIndex(): Promise<HiddenStaffIndex> {
 
   const index: HiddenStaffIndex = {
     altegioStaffIds: new Set(),
+    teamMemberIds: new Set(),
     directMasterIds: new Set(),
     nameKeys: new Set(),
     exclusiveFirstTokens: new Set(),
   };
   for (const row of hidden) {
+    index.teamMemberIds?.add(row.id);
     if (row.altegioStaffId != null && row.altegioStaffId > 0) {
       index.altegioStaffIds.add(row.altegioStaffId);
     }
@@ -74,8 +78,10 @@ export function labelMatchesHidden(index: HiddenStaffIndex, label: string | null
 
 export function isHiddenJournalStaff(
   index: HiddenStaffIndex,
-  staff: { altegioStaffId?: number | null; name?: string | null },
+  staff: { altegioStaffId?: number | null; name?: string | null; teamMemberId?: string | null },
 ): boolean {
+  // Працівник лише в Kresco: прихований за id картки Команди
+  if (staff.teamMemberId && index.teamMemberIds?.has(staff.teamMemberId)) return true;
   const id = Number(staff.altegioStaffId);
   if (Number.isFinite(id) && id > 0 && index.altegioStaffIds.has(id)) return true;
   return labelMatchesHidden(index, staff.name);

@@ -5,11 +5,13 @@ import { prisma } from "@/lib/prisma";
 import { readTeamMemberAvatar } from "@/lib/team/avatar";
 import { resolveJournalCompanyId } from "./company-id";
 import { hasAssignedPosition, isCalendarMaster, listJournalStaff, type JournalStaff } from "./staff";
+import { normalizeStaffKeys, parseStaffKey, staffKeyOf } from "./staff-key";
 
 export type WorkSlot = { from: string; to: string };
 
 export type ScheduleStaff = {
-  id: number;
+  /** Ключ працівника: номер Altegio рядком або "tm:<id Kresco>" */
+  id: string;
   name: string;
   positionTitle: string;
   avatarUrl: string | null;
@@ -101,9 +103,10 @@ async function readSchedule(companyId: number, from: string, to: string): Promis
 async function readStoredSchedule(from: string, to: string): Promise<Map<string, WorkSlot[]>> {
   const rows = await prisma.teamWorkDay.findMany({
     where: { kyivDay: { gte: from, lte: to } },
-    select: { altegioStaffId: true, kyivDay: true, slots: true },
+    select: { altegioStaffId: true, teamMemberId: true, kyivDay: true, slots: true },
   });
-  return new Map(rows.map((r) => [`${r.altegioStaffId}|${r.kyivDay}`, r.slots as WorkSlot[]]));
+  // Ключ слота: `${ключ працівника}|${день}`; для майстра з номером Altegio — як і раніше `${номер}|${день}`
+  return new Map(rows.map((r) => [`${staffKeyOf(r)}|${r.kyivDay}`, r.slots as WorkSlot[]]));
 }
 
 async function importedSchedule(from: string, to: string): Promise<Map<string, WorkSlot[]>> {
@@ -115,8 +118,9 @@ async function importedSchedule(from: string, to: string): Promise<Map<string, W
 /** Пише лише змінені дні. Порожню відповідь Altegio не вважаємо «усі вихідні». */
 async function storeSchedule(incoming: Map<string, WorkSlot[]>, from: string, to: string) {
   const working = new Map([...incoming].filter(([, slots]) => slots.length > 0));
+  // Графік з Altegio стосується лише майстрів з номером Altegio: дні працівників лише в Kresco не чіпаємо
   const existing = await prisma.teamWorkDay.findMany({
-    where: { kyivDay: { gte: from, lte: to } },
+    where: { kyivDay: { gte: from, lte: to }, altegioStaffId: { not: null } },
     select: { id: true, altegioStaffId: true, kyivDay: true, slots: true },
   });
   if (working.size === 0 && existing.length > 0) {
@@ -155,7 +159,7 @@ export async function syncWorkScheduleFromAltegio(from: string, to: string) {
 }
 
 export async function loadWorkSchedule(from: string, to: string): Promise<WorkSchedule> {
-  const [staff, stored] = await Promise.all([listJournalStaff(), readStoredSchedule(from, to)]);
+  const [staff, stored] = await Promise.all([listJournalStaff({ withKrescoOnly: true }), readStoredSchedule(from, to)]);
   // Місяць ще не імпортовано: забираємо з Altegio і зберігаємо.
   const slots = stored.size > 0 ? stored : await importedSchedule(from, to);
   const masters = staff.filter((row) => isCalendarMaster(row) && hasAssignedPosition(row));
@@ -172,7 +176,7 @@ export async function loadWorkSchedule(from: string, to: string): Promise<WorkSc
 
 function toScheduleStaff(row: JournalStaff): ScheduleStaff {
   return {
-    id: row.altegioStaffId,
+    id: row.id,
     name: row.name,
     positionTitle: row.positionTitle,
     avatarUrl: row.avatarUrl || null,
@@ -190,17 +194,41 @@ export function slotsForShift(from: string, to: string, breakFrom?: string, brea
 }
 
 export async function saveWorkSchedule(input: {
-  staffIds: number[];
+  /** Ключі працівників: номери Altegio або "tm:<id Kresco>" (старий формат — числа) */
+  staffIds: Array<number | string>;
   dates: string[];
   slots?: WorkSlot[];
   off?: boolean;
 }): Promise<void> {
   const companyId = resolveJournalCompanyId();
-  const staffIds = input.staffIds.filter((id) => id > 0);
+  const keys = normalizeStaffKeys(input.staffIds);
+  const staffIds = keys.map((key) => parseStaffKey(key).altegioStaffId || 0).filter((id) => id > 0);
+  // Працівники лише в Kresco (після перемикання): графік зберігаємо тільки в Kresco
+  const krescoOnlyIds = keys.map((key) => parseStaffKey(key).teamMemberId).filter((id): id is string => Boolean(id));
   const dates = input.dates.filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day));
-  if (staffIds.length === 0 || dates.length === 0) {
+  if (keys.length === 0 || dates.length === 0) {
     throw new Error("Оберіть майстра і день");
   }
+  if (krescoOnlyIds.length > 0) {
+    if (input.off) {
+      await prisma.teamWorkDay.deleteMany({ where: { teamMemberId: { in: krescoOnlyIds }, kyivDay: { in: dates } } });
+    } else {
+      for (const teamMemberId of krescoOnlyIds) {
+        for (const day of dates) {
+          await prisma.teamWorkDay.upsert({
+            where: { teamMemberId_kyivDay: { teamMemberId, kyivDay: day } },
+            create: { teamMemberId, kyivDay: day, slots: input.slots || [] },
+            update: { slots: input.slots || [] },
+          });
+        }
+      }
+    }
+    console.log(
+      `[journal/schedule] Графік лише в Kresco ${input.off ? "вихідний" : "зміна"} ` +
+        `працівники=${krescoOnlyIds.join(",")} days=${dates.join(",")}`,
+    );
+  }
+  if (staffIds.length === 0) return;
   const body = input.off
     ? {
         schedules_to_delete: staffIds.map((staff_id) => ({ staff_id, dates })),

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireJournalSection } from "@/lib/journal/require-journal-auth";
 import { loadWorkSchedule, saveWorkSchedule, slotsForShift } from "@/lib/journal/work-schedule";
+import { normalizeStaffKeys } from "@/lib/journal/staff-key";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -42,7 +43,8 @@ export async function PUT(req: NextRequest) {
   if (auth instanceof NextResponse) return auth;
   try {
     const body = await req.json();
-    const staffIds = Array.isArray(body?.staffIds) ? body.staffIds.map(Number).filter((id: number) => id > 0) : [];
+    // Ключі працівників: номер Altegio або "tm:<id Kresco>"
+    const staffIds = normalizeStaffKeys(body?.staffIds);
     const dates = Array.isArray(body?.dates) ? body.dates.map(String) : [];
     const off = Boolean(body?.off);
     const from = String(body?.from || "");

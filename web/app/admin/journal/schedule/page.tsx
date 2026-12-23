@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 type Slot = { from: string; to: string };
-type Staff = { id: number; name: string; positionTitle: string; avatarUrl: string | null };
+type Staff = { id: string; name: string; positionTitle: string; avatarUrl: string | null };
 
 const MONTHS = ["СІЧ", "ЛЮТ", "БЕР", "КВІТ", "ТРАВ", "ЧЕРВ", "ЛИП", "СЕРП", "ВЕР", "ЖОВТ", "ЛИСТ", "ГРУД"];
 const WEEKDAYS = ["НД", "ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ"];
@@ -92,11 +92,11 @@ export default function JournalSchedulePage() {
   const [month, setMonth] = useState(kyivTodayMonth);
   const [staff, setStaff] = useState<Staff[]>([]);
   const [slots, setSlots] = useState<Record<string, Slot[]>>({});
-  const [visibleIds, setVisibleIds] = useState<number[] | null>(null);
-  const [selected, setSelected] = useState<{ staffId: number; day: string } | null>(null);
+  const [visibleIds, setVisibleIds] = useState<string[] | null>(null);
+  const [selected, setSelected] = useState<{ staffId: string; day: string } | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
-  const [editStaff, setEditStaff] = useState<number[]>([]);
+  const [editStaff, setEditStaff] = useState<string[]>([]);
   const [from, setFrom] = useState("10:00");
   const [to, setTo] = useState("20:00");
   const [breakOn, setBreakOn] = useState(false);
@@ -130,7 +130,7 @@ export default function JournalSchedulePage() {
     void load(month);
   }, [month, load]);
 
-  function openEdit(day: string, staffId?: number) {
+  function openEdit(day: string, staffId?: string) {
     const current = staffId ? slots[`${staffId}|${day}`] || [] : [];
     setEditStaff(staffId ? [staffId] : []);
     setFrom(current[0]?.from || "10:00");

@@ -2,6 +2,7 @@
 // (за збігом username) і надсилає кнопку відкриття Mini App /master.
 
 import { NextRequest, NextResponse } from "next/server";
+import { getKrescoMode } from "@/lib/kresco-mode";
 import type { TelegramUpdate } from "@/lib/telegram/types";
 import { deleteMessage, sendMessage } from "@/lib/telegram/api";
 import { TELEGRAM_ENV, assertMasterBotToken } from "@/lib/telegram/env";
@@ -38,6 +39,7 @@ async function findTeamMemberByUsername(username: string | null | undefined) {
       name: true,
       telegramUsername: true,
       altegioStaffId: true,
+      salonRole: true,
       journalVisibilityAsViewer: { select: { target: { select: { altegioStaffId: true } } } },
     },
   });
@@ -93,8 +95,14 @@ export async function POST(req: NextRequest) {
 
     // Доступ є, якщо є власний altegioStaffId АБО налаштована видимість чужого журналу
     // (колонка «Журнал» у «Команді») — незалежно від ролі.
-    const hasOwnStaffId = Boolean(member.altegioStaffId);
-    const hasVisibilityTargets = member.journalVisibilityAsViewer.some((v) => v.target.altegioStaffId != null);
+    // Після перемикання (Kresco головний) працівник журналу без номера Altegio теж має доступ:
+    // кабінет майстра бачить записи за працівником Kresco. До перемикання — як і раніше.
+    const krescoMaster = (await getKrescoMode()) !== "altegio";
+    const hasOwnStaffId =
+      Boolean(member.altegioStaffId) || (krescoMaster && ["master", "assistant", "admin"].includes(member.salonRole));
+    const hasVisibilityTargets = member.journalVisibilityAsViewer.some(
+      (v) => krescoMaster || v.target.altegioStaffId != null,
+    );
     if (!hasOwnStaffId && !hasVisibilityTargets) {
       await sendMessage(
         chatId,

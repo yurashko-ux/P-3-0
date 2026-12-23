@@ -7,6 +7,7 @@
 // Візит відносимо до дня запису в журналі (kyivDay запису), а не до дня створення чека.
 
 import { Prisma } from "@prisma/client";
+import { staffKeyOf } from "@/lib/journal/staff-key";
 import { prisma } from "@/lib/prisma";
 import { addDays, daysBetween, kyivDayStartUtc, kyivToday } from "./period";
 import type {
@@ -48,6 +49,7 @@ const appointmentSelect = {
   directClientId: true,
   altegioClientId: true,
   altegioStaffId: true,
+  teamMemberId: true,
   staffName: true,
   lines: { select: { title: true, cost: true, amount: true, service: { select: { kind: true } } } },
   goodLines: { select: { title: true, quantity: true, salePrice: true } },
@@ -281,7 +283,7 @@ export async function loadDashboard(from: string, to: string): Promise<Dashboard
     // 5. Графік змін на період — для завантаженості майстрів.
     prisma.teamWorkDay.findMany({
       where: { kyivDay: { gte: from, lte: to } },
-      select: { altegioStaffId: true, slots: true },
+      select: { altegioStaffId: true, teamMemberId: true, slots: true },
     }),
   ]);
 
@@ -366,7 +368,7 @@ export async function loadDashboard(from: string, to: string): Promise<Dashboard
   const doneServices = new Map<string, DashboardTitleRow>();
   const plannedServices = new Map<string, DashboardTitleRow>();
   const goodsMap = new Map<string, DashboardTitleRow>();
-  const masterMap = new Map<string, DashboardMasterRow & { staffIds: Set<number>; intervals: [number, number][] }>();
+  const masterMap = new Map<string, DashboardMasterRow & { staffIds: Set<string>; intervals: [number, number][] }>();
   // Візит = один прихід клієнта за день: записи до кількох майстрів зводимо в один рядок.
   const visitGroups = new Map<string, VisitGroup>();
 
@@ -461,7 +463,7 @@ export async function loadDashboard(from: string, to: string): Promise<Dashboard
           bookedMin: 0,
           shiftMin: 0,
           load: null,
-          staffIds: new Set<number>(),
+          staffIds: new Set<string>(),
           intervals: [],
         };
         masterMap.set(name, master);
@@ -470,7 +472,9 @@ export async function loadDashboard(from: string, to: string): Promise<Dashboard
       master.sum += checkout ? Number(checkout.totalServices) || 0 : servicesSum(row);
       const startMs = row.datetime.getTime();
       master.intervals.push([startMs, startMs + (Number(row.seanceLength) || 0) * 1000]);
-      if (row.altegioStaffId) master.staffIds.add(row.altegioStaffId);
+      // Ключ працівника: номер Altegio рядком або "tm:<id Kresco>"
+      const staffKey = staffKeyOf(row);
+      if (staffKey) master.staffIds.add(staffKey);
     }
 
     group.startMs = Math.min(group.startMs, row.datetime.getTime());
@@ -522,9 +526,10 @@ export async function loadDashboard(from: string, to: string): Promise<Dashboard
   const rows = allRows.slice(0, MAX_ROWS);
 
   // Завантаженість: записані хвилини / хвилини зміни за графіком.
-  const shiftByStaff = new Map<number, number>();
+  const shiftByStaff = new Map<string, number>();
   for (const day of workDays) {
-    shiftByStaff.set(day.altegioStaffId, (shiftByStaff.get(day.altegioStaffId) || 0) + slotMinutes(day.slots));
+    const staffKey = staffKeyOf(day);
+    shiftByStaff.set(staffKey, (shiftByStaff.get(staffKey) || 0) + slotMinutes(day.slots));
   }
   const masters: DashboardMasterRow[] = [...masterMap.values()]
     .map(({ staffIds, intervals, ...master }) => {

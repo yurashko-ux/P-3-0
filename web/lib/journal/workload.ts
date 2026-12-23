@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { hasAssignedPosition, isCalendarColumn, listJournalStaff } from "@/lib/journal/staff";
 import { isHiddenJournalStaff, loadHiddenStaffIndex } from "@/lib/team/hidden-staff";
 import { loadWorkSchedule } from "@/lib/journal/work-schedule";
+import { parseStaffKey, staffKeyOf } from "@/lib/journal/staff-key";
 import {
   computeDayWorkload,
   kyivMinutesOfDay,
@@ -30,15 +31,18 @@ export async function loadMonthWorkload(month: string): Promise<Record<string, D
 
   const [schedule, staffAll, hidden] = await Promise.all([
     loadWorkSchedule(bounds.from, bounds.to),
-    listJournalStaff(),
+    listJournalStaff({ withKrescoOnly: true }),
     loadHiddenStaffIndex(),
   ]);
   const staffIds = staffAll
     .filter(hasAssignedPosition)
     .filter(isCalendarColumn)
     .filter((row) => !isHiddenJournalStaff(hidden, row))
-    .map((row) => row.altegioStaffId)
-    .filter((id) => id > 0);
+    .map((row) => row.id)
+    .filter(Boolean);
+  // Ключ колонки: номер Altegio (як і раніше) або "tm:<id Kresco>" для працівника лише в Kresco
+  const altegioIds = staffIds.map((key) => parseStaffKey(key).altegioStaffId || 0).filter((id) => id > 0);
+  const krescoOnlyIds = staffIds.map((key) => parseStaffKey(key).teamMemberId).filter((id): id is string => Boolean(id));
 
   const appointments =
     staffIds.length === 0
@@ -47,9 +51,12 @@ export async function loadMonthWorkload(month: string): Promise<Record<string, D
           where: {
             kyivDay: { gte: bounds.from, lte: bounds.to },
             status: { not: "deleted" },
-            altegioStaffId: { in: staffIds },
+            OR: [
+              ...(altegioIds.length > 0 ? [{ altegioStaffId: { in: altegioIds } }] : []),
+              ...(krescoOnlyIds.length > 0 ? [{ altegioStaffId: null, teamMemberId: { in: krescoOnlyIds } }] : []),
+            ],
           },
-          select: { kyivDay: true, datetime: true, seanceLength: true, altegioStaffId: true },
+          select: { kyivDay: true, datetime: true, seanceLength: true, altegioStaffId: true, teamMemberId: true },
         });
 
   const days = computeDayWorkload({
@@ -60,7 +67,7 @@ export async function loadMonthWorkload(month: string): Promise<Record<string, D
       const durationMin = Math.max(0, Math.round((Number(row.seanceLength) || 0) / 60));
       return {
         kyivDay: row.kyivDay,
-        altegioStaffId: row.altegioStaffId || 0,
+        staffKey: staffKeyOf(row),
         startMin,
         endMin: startMin + durationMin,
       };

@@ -87,22 +87,23 @@ export type WorkloadSlot = { from: string; to: string };
 
 export type WorkloadAppointment = {
   kyivDay: string;
-  altegioStaffId: number;
+  /** Ключ працівника: номер Altegio рядком або "tm:<id Kresco>" */
+  staffKey: string;
   startMin: number;
   endMin: number;
 };
 
-/** Ключ слота графіка: `${staffId}|${YYYY-MM-DD}`. */
+/** Ключ слота графіка: `${ключ працівника}|${YYYY-MM-DD}`. */
 export function computeDayWorkload(input: {
-  staffIds: number[];
+  staffIds: string[];
   slots: Record<string, WorkloadSlot[]>;
   appointments: WorkloadAppointment[];
 }): Record<string, DayWorkload> {
-  const staff = new Set(input.staffIds.filter((id) => id > 0));
+  const staff = new Set(input.staffIds.filter(Boolean));
   const slotsByStaffDay = new Map<string, Interval[]>();
   for (const [key, slots] of Object.entries(input.slots)) {
     const [staffRaw, day] = key.split("|");
-    const staffId = Number(staffRaw);
+    const staffId = String(staffRaw || "");
     if (!staff.has(staffId) || !/^\d{4}-\d{2}-\d{2}$/.test(day || "")) continue;
     const intervals: Interval[] = [];
     for (const slot of slots) {
@@ -116,9 +117,9 @@ export function computeDayWorkload(input: {
 
   const apptsByStaffDay = new Map<string, Interval[]>();
   for (const appt of input.appointments) {
-    if (!staff.has(appt.altegioStaffId)) continue;
+    if (!staff.has(appt.staffKey)) continue;
     if (appt.endMin <= appt.startMin) continue;
-    const key = `${appt.altegioStaffId}|${appt.kyivDay}`;
+    const key = `${appt.staffKey}|${appt.kyivDay}`;
     const list = apptsByStaffDay.get(key) || [];
     list.push([appt.startMin, appt.endMin]);
     apptsByStaffDay.set(key, list);

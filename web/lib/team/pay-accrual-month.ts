@@ -4,7 +4,7 @@
 // Мін. гарантію не нараховуємо.
 
 import { prisma } from "@/lib/prisma";
-import { parseStaffIdsJson } from "@/lib/journal/line-staff";
+import { lineStaffKeys, parseStaffKey, staffKeyOf } from "@/lib/journal/staff-key";
 import {
   baseMemberIdOf,
   calculatePayAccrual,
@@ -146,10 +146,10 @@ export function accruePersonDay(input: {
   return { amountUah, parts };
 }
 
-function staffOrParticipants(staffIdsJson: string | null | undefined, participantIds: number[]): number[] {
-  const explicit = parseStaffIdsJson(staffIdsJson);
-  const ids = explicit.length > 0 ? explicit : participantIds;
-  return [...new Set(ids.filter((id) => id > 0))];
+/** Ключі виконавців рядка (номер Altegio або "tm:<id Kresco>"); порожньо — учасники запису. */
+function staffOrParticipants(explicit: string[], participantKeys: string[]): string[] {
+  const ids = explicit.length > 0 ? explicit : participantKeys;
+  return [...new Set(ids.filter(Boolean))];
 }
 
 export async function buildPayrollMonth(month: string): Promise<PayrollMonth> {
@@ -173,6 +173,11 @@ export async function buildPayrollMonth(month: string): Promise<PayrollMonth> {
   const people: PayrollPerson[] = members.map((m) => ({ id: m.id, name: m.name }));
   const schemesByMember = new Map<string, SchemeRow[]>();
   const memberByStaff = new Map<number, string>();
+  const memberIds = new Set(members.map((m) => m.id));
+  // Ключ працівника за id Kresco: з номером Altegio ключ = номер, без — "tm:<id>"
+  const keyByTeamMember = new Map(
+    members.map((m) => [m.id, staffKeyOf({ altegioStaffId: m.altegioStaffId, teamMemberId: m.id })]),
+  );
 
   for (const member of members) {
     const fromLinks = member.schemeLinks
@@ -222,9 +227,9 @@ export async function buildPayrollMonth(month: string): Promise<PayrollMonth> {
       },
       appointment: {
         select: {
-          lines: { select: { cost: true, staffIdsJson: true } },
-          participants: { select: { altegioStaffId: true } },
-          goodLines: { select: { productId: true, staffIdsJson: true } },
+          lines: { select: { cost: true, staffIdsJson: true, teamMemberIdsJson: true } },
+          participants: { select: { altegioStaffId: true, teamMemberId: true } },
+          goodLines: { select: { productId: true, staffIdsJson: true, teamMemberIdsJson: true } },
         },
       },
     },
@@ -243,10 +248,17 @@ export async function buildPayrollMonth(month: string): Promise<PayrollMonth> {
   };
 
   let skippedStaff = 0;
-  const credit = (day: string, staffIds: number[], add: (row: DayBase) => void) => {
+  // Людина Команди за ключем: номер Altegio → картка з цим номером; "tm:<id>" → картка Kresco
+  const memberOfKey = (key: string): string | undefined => {
+    const ref = parseStaffKey(key);
+    if (ref.altegioStaffId) return memberByStaff.get(ref.altegioStaffId);
+    if (ref.teamMemberId && memberIds.has(ref.teamMemberId)) return ref.teamMemberId;
+    return undefined;
+  };
+  const credit = (day: string, staffKeys: string[], add: (row: DayBase) => void) => {
     const seen = new Set<string>();
-    for (const staffId of staffIds) {
-      const memberId = memberByStaff.get(staffId);
+    for (const staffKey of staffKeys) {
+      const memberId = memberOfKey(staffKey);
       if (!memberId) {
         skippedStaff += 1;
         continue;
@@ -263,21 +275,19 @@ export async function buildPayrollMonth(month: string): Promise<PayrollMonth> {
     const day = checkout.kyivDay;
     if (!day.startsWith(month)) continue;
     const appointment = checkout.appointment;
-    const participantIds = (appointment?.participants || [])
-      .map((p) => p.altegioStaffId)
-      .filter((id) => id > 0);
+    const participantIds = (appointment?.participants || []).map((p) => staffKeyOf(p)).filter(Boolean);
 
     for (const line of appointment?.lines || []) {
       const amount = money(line.cost);
-      const staff = staffOrParticipants(line.staffIdsJson, participantIds);
+      const staff = staffOrParticipants(lineStaffKeys(line, keyByTeamMember), participantIds);
       credit(day, staff, (row) => {
         row.servicesUah = money(row.servicesUah + amount);
       });
     }
 
-    const goodStaffByProduct = new Map<string, number[]>();
+    const goodStaffByProduct = new Map<string, string[]>();
     for (const good of appointment?.goodLines || []) {
-      const explicit = parseStaffIdsJson(good.staffIdsJson);
+      const explicit = lineStaffKeys(good, keyByTeamMember);
       const prev = goodStaffByProduct.get(good.productId) || [];
       if (explicit.length > 0) {
         goodStaffByProduct.set(good.productId, [...prev, ...explicit]);
