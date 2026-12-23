@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { ensureKrescoDocumentForAutomaticExpense, isAltegioDisabled } from "@/lib/bank/kresco-payment-document";
+import { ensureKrescoDocumentForAutomaticExpense, isKrescoDocumentFirst } from "@/lib/bank/kresco-payment-document";
 import {
   createIncomingAcquiringExpense,
   createAutomaticTerminalExpense,
@@ -252,7 +252,7 @@ export async function processIncomingAcquiringCommission(
     });
   }
 
-  if (isAltegioDisabled()) {
+  if (await isKrescoDocumentFirst()) {
     // Altegio вимкнено: комісія — лише документ Креско
     await ensureKrescoDocumentForAutomaticExpense(expenseRecord.id);
     await (prisma as any).bankAutomaticAltegioExpense.update({
@@ -433,7 +433,7 @@ export async function processOutgoingTerminalRkoFee(
     expenseRecord = { ...expenseRecord, status: "pending" };
   }
 
-  if (isAltegioDisabled()) {
+  if (await isKrescoDocumentFirst()) {
     // Altegio вимкнено: термінал — документ Креско, він же зведення платежу
     await ensureKrescoDocumentForAutomaticExpense(expenseRecord.id);
     await (prisma as any).bankAutomaticAltegioExpense.update({

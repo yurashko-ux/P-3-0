@@ -2,16 +2,38 @@
 // Перехідний період: документ Altegio створюється як і раніше, а Креско тримає свою копію
 // (Розхід або Переміщення) і прив'язує її до того самого зведення — BankAltegioPaymentMatch.financeDocumentId.
 // Коли Altegio вимкнено (ALTEGIO_DISABLED=1), стаття адміна одразу дає документ Креско і зведення без Altegio.
+// Після перемикання на Kresco (kresco_mode = kresco) — так само спершу документ Креско, а потім дубль в Altegio.
 
 import { prisma } from "@/lib/prisma";
 import { isTransferPurposeTitle } from "@/lib/altegio/finance-transactions-create";
 import { resolveBankPaymentExpenseArticle } from "@/lib/bank/altegio-payment-reconcile";
 import { ensureReconciliationNumber } from "@/lib/bank/reconciliation-number";
 import { BANK_DOCUMENT_SOURCE } from "@/lib/bank/bank-document-source";
+import { isKrescoMaster } from "@/lib/kresco-mode";
+import { mirrorFinanceDocumentToAltegio } from "@/lib/finance/documents-altegio-mirror";
 
 /** Altegio вимкнено: зведення й документи лише в Креско. */
 export function isAltegioDisabled(): boolean {
   return process.env.ALTEGIO_DISABLED === "1";
+}
+
+/**
+ * Спершу документ Креско (а не операція Altegio): Altegio вимкнено або перемкнулись на Kresco.
+ * До перемикання — false, усе як зараз.
+ */
+export async function isKrescoDocumentFirst(): Promise<boolean> {
+  return isAltegioDisabled() || (await isKrescoMaster());
+}
+
+/** Після перемикання на Kresco документ банку без операції Altegio дублюється в Altegio. */
+async function mirrorBankDocumentIfNeeded(documentId: string) {
+  if (isAltegioDisabled()) return;
+  try {
+    const res = await mirrorFinanceDocumentToAltegio(documentId);
+    if (res.error) console.warn(`[bank/kresco-document] Дубль в Altegio не вдався для ${documentId}: ${res.error}`);
+  } catch (err) {
+    console.warn(`[bank/kresco-document] Дубль в Altegio не вдався для ${documentId}:`, err instanceof Error ? err.message : err);
+  }
 }
 
 const LINKED_STATUSES = ["auto_matched", "manual_matched"];
@@ -52,6 +74,7 @@ const matchSelect = {
   bankStatementItem: {
     select: {
       id: true,
+      accountId: true,
       time: true,
       amount: true,
       comment: true,
@@ -102,6 +125,48 @@ export type KrescoDocumentResult =
  * Створює документ Креско для зведеного платежу, якщо його ще немає.
  * fromPending — режим без Altegio: зводить платіж за статтею, яку обрав адмін.
  */
+/**
+ * Рахунок призначення переміщення без Altegio (після перемикання на Kresco).
+ * 1) Надходження тієї ж суми на інший свій банківський рахунок того ж або наступного дня →
+ *    рахунок Altegio, прив'язаний до того банківського рахунку.
+ * 2) Інакше — Каса (усі переміщення з банку до 23.12.2026 йшли на Касу).
+ */
+export async function resolveTransferTargetWithoutAltegio(statement: MatchRow["bankStatementItem"]) {
+  const amount = statement.amount < BigInt(0) ? -statement.amount : statement.amount;
+  const from = new Date(statement.time.getTime() - 60 * 60 * 1000);
+  const to = new Date(statement.time.getTime() + 48 * 60 * 60 * 1000);
+  const legs = await prisma.bankStatementItem.findMany({
+    where: {
+      amount,
+      time: { gte: from, lte: to },
+      accountId: { not: statement.accountId },
+      account: { altegioAccountId: { not: null } },
+    },
+    select: { id: true, time: true, account: { select: { altegioAccountId: true, altegioAccountTitle: true } } },
+    take: 10,
+  });
+  const ownAccountId = String(statement.account.altegioAccountId || "");
+  const leg = legs
+    .filter((l) => l.account.altegioAccountId && l.account.altegioAccountId !== ownAccountId)
+    .sort((a, b) => Math.abs(a.time.getTime() - statement.time.getTime()) - Math.abs(b.time.getTime() - statement.time.getTime()))[0];
+  if (leg) {
+    console.log(`[bank/kresco-document] Переміщення ${statement.id}: друга нога в банку ${leg.id} → ${leg.account.altegioAccountTitle}`);
+    return {
+      accountId: Number(leg.account.altegioAccountId) || null,
+      accountTitle: leg.account.altegioAccountTitle,
+      how: "bank_leg" as const,
+    };
+  }
+  const cash = await prisma.financeAccount.findMany({
+    where: { kind: "cash", currencyCode: "UAH", archivedAt: null, altegioAccountId: { not: null } },
+    select: { altegioAccountId: true, title: true },
+  });
+  const kasa = cash.find((a) => a.title.trim().toLowerCase() === "каса") ?? cash[0];
+  if (!kasa) return null;
+  console.log(`[bank/kresco-document] Переміщення ${statement.id}: другої ноги в банку немає → ${kasa.title}`);
+  return { accountId: kasa.altegioAccountId, accountTitle: kasa.title, how: "default_cash" as const };
+}
+
 export async function ensureKrescoDocumentForPayment(
   bankStatementItemId: string,
   options: { fromPending?: boolean; createdBy?: string | null } = {},
@@ -131,12 +196,20 @@ export async function ensureKrescoDocumentForPayment(
   let counterAccountTitle: string | null = null;
   let counterAltegioId: number | null = null;
   if (transfer) {
-    // Без другої ноги не знаємо рахунок призначення — спробуємо в наступному запуску
-    const counterpart = linkedToAltegio ? await findTransferCounterpart(match) : null;
-    if (!counterpart?.accountId) return { created: false, reason: "transfer_counterpart_missing" };
-    counterAccountId = Number(counterpart.accountId) || null;
-    counterAccountTitle = counterpart.accountTitle;
-    counterAltegioId = counterpart.altegioId;
+    if (linkedToAltegio) {
+      // Без другої ноги в Altegio не знаємо рахунок призначення — спробуємо в наступному запуску
+      const counterpart = await findTransferCounterpart(match);
+      if (!counterpart?.accountId) return { created: false, reason: "transfer_counterpart_missing" };
+      counterAccountId = Number(counterpart.accountId) || null;
+      counterAccountTitle = counterpart.accountTitle;
+      counterAltegioId = counterpart.altegioId;
+    } else {
+      // Без Altegio: друга нога в банку або Каса
+      const target = await resolveTransferTargetWithoutAltegio(statement);
+      if (!target?.accountId) return { created: false, reason: "transfer_counterpart_missing" };
+      counterAccountId = target.accountId;
+      counterAccountTitle = target.accountTitle;
+    }
   }
 
   const amountUah = Number(-statement.amount) / 100;
@@ -181,7 +254,10 @@ export async function ensureKrescoDocumentForPayment(
     await prisma.financeDocument.delete({ where: { id: document.id } });
     return { created: false, reason: "race" };
   }
-  if (!linkedToAltegio) await ensureReconciliationNumber(bankStatementItemId);
+  if (!linkedToAltegio) {
+    await ensureReconciliationNumber(bankStatementItemId);
+    await mirrorBankDocumentIfNeeded(document.id);
+  }
   console.log(
     `[bank/kresco-document] ${transfer ? "Переміщення" : purposeTitle} ${amountUah} грн → документ ${document.id} (платіж ${bankStatementItemId})`,
   );
@@ -305,6 +381,7 @@ export async function ensureKrescoDocumentForAutomaticExpense(expenseId: string)
       update: { financeDocumentId: document.id },
     });
   }
+  if (!expense.altegioTransactionId) await mirrorBankDocumentIfNeeded(document.id);
   console.log(`[bank/kresco-document] ${title} ${document.amountUah} грн → документ ${document.id}`);
   return { created: true, documentId: document.id };
 }

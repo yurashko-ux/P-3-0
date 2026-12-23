@@ -5,8 +5,11 @@
 // Джерела Kresco:
 //  - SalonCheckoutPayment (оплата візиту на рахунок, без оплат із завдатку);
 //  - FinanceDocument type=income (ручний прихід);
-//  - ClientDepositLedgerEntry kind=topup (поповнення завдатку; рахунок надходження не зберігається).
+//  - ClientDepositLedgerEntry kind=topup (поповнення завдатку; рахунок надходження — incomeAccountId, з 23.12.2026).
 // Готівкові рахунки (Каса, Долар, Євро) не порівнюємо — з monobank їх не зводимо.
+//
+// Після перемикання на Kresco (kresco_mode = kresco) ці ж рядки стають джерелом зведення вхідних
+// замість транзакцій Altegio: див. loadKrescoIncomeAsAltegioRows і buildIncomingReconciliationPreview.
 
 import { prisma } from "@/lib/prisma";
 import {
@@ -41,6 +44,12 @@ export type KrescoIncomeRow = {
   /** kresco | altegio — звідки рядок потрапив у Kresco. */
   origin: string;
   note: string | null;
+  /** Документ Altegio (продаж / поповнення), якщо рядок уже продубльований. */
+  altegioDocumentId: number | null;
+  /** Клієнт Altegio — для зведення завдатків. */
+  altegioClientId: number | null;
+  /** Ім'я платника у порядку «Ім'я Прізвище», як в Altegio. */
+  payerNameFirstLast: string;
 };
 
 const UNKNOWN_ACCOUNT_TITLE = "— рахунок невідомий —";
@@ -69,6 +78,8 @@ function personName(parts: Array<string | null | undefined>): string {
 export async function loadKrescoIncomeRows(params: {
   dateFrom: string;
   dateTo: string;
+  /** Для зведення після перемикання: включно з готівковими рахунками (їх відсіює саме зведення). */
+  includeCash?: boolean;
 }): Promise<KrescoIncomeRow[]> {
   const { dateFrom, dateTo } = params;
   const dayRange = { gte: dateFrom, lte: dateTo };
@@ -93,6 +104,7 @@ export async function loadKrescoIncomeRows(params: {
             appointment: {
               select: {
                 clientName: true,
+                altegioClientId: true,
                 directClient: { select: { firstName: true, lastName: true } },
               },
             },
@@ -124,8 +136,14 @@ export async function loadKrescoIncomeRows(params: {
         comment: true,
         altegioPaymentTxId: true,
         altegioDepositTxId: true,
+        altegioDocumentId: true,
+        incomeAccountId: true,
+        incomeAccountTitle: true,
         account: {
-          select: { directClient: { select: { firstName: true, lastName: true } } },
+          select: {
+            altegioClientId: true,
+            directClient: { select: { firstName: true, lastName: true } },
+          },
         },
       },
     }),
@@ -149,6 +167,12 @@ export async function loadKrescoIncomeRows(params: {
       altegioTransactionIds: p.altegioTransactionId ? [p.altegioTransactionId] : [],
       origin: p.checkout.source,
       note: null,
+      altegioDocumentId: null,
+      altegioClientId: client?.altegioClientId ?? null,
+      payerNameFirstLast:
+        personName([client?.directClient?.firstName, client?.directClient?.lastName])
+        || client?.clientName?.trim()
+        || "— без клієнта —",
     });
   }
 
@@ -164,6 +188,9 @@ export async function loadKrescoIncomeRows(params: {
       altegioTransactionIds: d.altegioTransactionId ? [d.altegioTransactionId] : [],
       origin: d.source,
       note: d.comment,
+      altegioDocumentId: null,
+      altegioClientId: null,
+      payerNameFirstLast: d.purposeTitle?.trim() || "Прихід",
     });
   }
 
@@ -175,8 +202,8 @@ export async function loadKrescoIncomeRows(params: {
       key: `deposit_topup:${t.id}`,
       kind: "deposit_topup",
       kyivDay: t.kyivDay,
-      accountId: null,
-      accountTitle: UNKNOWN_ACCOUNT_TITLE,
+      accountId: t.incomeAccountId ? String(t.incomeAccountId) : null,
+      accountTitle: t.incomeAccountTitle?.trim() || UNKNOWN_ACCOUNT_TITLE,
       payerName:
         personName([t.account.directClient?.lastName, t.account.directClient?.firstName])
         || "— без клієнта —",
@@ -184,10 +211,77 @@ export async function loadKrescoIncomeRows(params: {
       altegioTransactionIds: ids,
       origin: t.source,
       note: t.comment,
+      altegioDocumentId: t.altegioDocumentId ?? null,
+      altegioClientId: t.account.altegioClientId ?? null,
+      payerNameFirstLast:
+        personName([t.account.directClient?.firstName, t.account.directClient?.lastName])
+        || "— без клієнта —",
     });
   }
 
+  if (params.includeCash) return rows.filter((row) => !isDepositAccountTitle(row.accountTitle));
   return rows.filter((row) => isComparableAccountTitle(row.accountTitle));
+}
+
+// ---------- Kresco як джерело зведення (після перемикання) ----------
+
+/**
+ * Стабільний id рядка Kresco для зведення. Продубльований в Altegio — id транзакції Altegio
+ * (зведення і таблиці збігів працюють як раніше). Без дубля — від'ємне число з ключа Kresco,
+ * щоб не перетнутися з id Altegio.
+ */
+export function krescoIncomeReconcileId(row: Pick<KrescoIncomeRow, "key" | "altegioTransactionIds">): number {
+  // Для поповнення перша — транзакція оплати (як рядок «Поповнення рахунку» в Altegio).
+  const mirrored = row.altegioTransactionIds.find((id) => id > 0);
+  if (mirrored) return mirrored;
+  let h = 0;
+  for (let i = 0; i < row.key.length; i += 1) h = (Math.imul(h, 31) + row.key.charCodeAt(i)) | 0;
+  return -(Math.abs(h) % 2_000_000_000) - 1;
+}
+
+/** Призначення платежу, як його розпізнає зведення (завдатки — «Поповнення рахунку»). */
+function krescoPaymentPurpose(kind: KrescoIncomeKind): string {
+  if (kind === "deposit_topup") return "Поповнення рахунку";
+  if (kind === "checkout_payment") return "Надання послуг";
+  return "Прихід";
+}
+
+/**
+ * Доходи Kresco у форматі рядків Altegio — для зведення вхідних після перемикання на Kresco.
+ * Правило зведення не змінюється: день (Europe/Kyiv) + рахунок, готівку відсіює саме зведення.
+ */
+export async function loadKrescoIncomeAsAltegioRows(params: {
+  dateFrom: string;
+  dateTo: string;
+}): Promise<{ rows: NormalizedAltegioIncomeRow[]; clientIdByReconcileId: Map<number, number> }> {
+  const kresco = await loadKrescoIncomeRows({ ...params, includeCash: true });
+  const clientIdByReconcileId = new Map<number, number>();
+  const rows: NormalizedAltegioIncomeRow[] = kresco.map((row) => {
+    const altegioId = krescoIncomeReconcileId(row);
+    if (row.altegioClientId && row.altegioClientId > 0) clientIdByReconcileId.set(altegioId, row.altegioClientId);
+    return {
+      altegioId,
+      // Ручний прихід — без документа (як ручний дохід Altegio); продаж і поповнення — з документом.
+      documentId: row.kind === "finance_document" ? null : row.altegioDocumentId ?? altegioId,
+      recordId: null,
+      accountTitle: row.accountTitle,
+      accountId: row.accountId,
+      payerName: row.payerNameFirstLast,
+      amountKop: row.amountKop,
+      paymentPurpose: krescoPaymentPurpose(row.kind),
+      paymentMethodUnknown: row.accountId == null,
+      kyivDay: row.kyivDay,
+      // Полудень за Києвом: день операції = день рядка Kresco.
+      operationTime: `${row.kyivDay}T12:00:00+02:00`,
+      source: "db",
+    };
+  });
+  console.log("[incoming-kresco-income] Kresco — джерело зведення", {
+    ...params,
+    rows: rows.length,
+    unmirrored: rows.filter((r) => r.altegioId < 0).length,
+  });
+  return { rows, clientIdByReconcileId };
 }
 
 // ---------- Порівняння ----------

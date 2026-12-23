@@ -840,6 +840,9 @@ model ClientDepositLedgerEntry {
   altegioDocumentId  Int?
   altegioDepositTxId Int?     @unique
   altegioPaymentTxId Int?
+  /// Поповнення: рахунок надходження грошей (Altegio account id і назва) — для зведення з банком після переходу на Kresco
+  incomeAccountId    Int?
+  incomeAccountTitle String?
   kyivDay            String
   comment            String?
   createdBy          String?

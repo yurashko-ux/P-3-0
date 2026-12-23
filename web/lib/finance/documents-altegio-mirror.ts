@@ -134,7 +134,8 @@ export async function mirrorFinanceDocumentToAltegio(
     select: MIRROR_SELECT,
   })) as MirrorDoc | null;
   if (!doc) throw new Error("Документ не знайдено");
-  if (doc.source !== "kresco") throw new Error("Дублюються лише документи, створені в Kresco");
+  // Kresco — створені вручну; bank — документи зведення банку після перемикання (без операції Altegio).
+  if (doc.source !== "kresco" && doc.source !== "bank") throw new Error("Дублюються лише документи, створені в Kresco");
   if (doc.status === "void") throw new Error("Документ скасовано");
   if (doc.altegioTransactionId) return { mirrored: true };
 

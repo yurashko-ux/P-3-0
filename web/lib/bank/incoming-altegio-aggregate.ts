@@ -1586,11 +1586,28 @@ export async function buildIncomingReconciliationPreview(params: {
   dateFrom?: string;
   dateTo?: string;
   fetchLive?: boolean;
+  /** Примусове джерело доходів — для сухої перевірки зведення «як після перемикання». За замовчуванням — за перемикачем. */
+  incomeSource?: "altegio" | "kresco";
 } = {}): Promise<IncomingReconciliationPreview> {
   const { dateFrom, dateTo } = resolveIncomingRange(params);
 
+  // Після перемикання на Kresco джерело доходів для зведення — Kresco (чеки, приходи, поповнення завдатків).
+  // До перемикання — як зараз, транзакції Altegio.
+  const { isKrescoMaster } = await import("@/lib/kresco-mode");
+  const krescoSource = params.incomeSource ? params.incomeSource === "kresco" : await isKrescoMaster();
+  const loadIncome = async () => {
+    if (!krescoSource) return loadAltegioIncomeRows({ dateFrom, dateTo, fetchLive: params.fetchLive });
+    const { loadKrescoIncomeAsAltegioRows } = await import("@/lib/bank/incoming-kresco-income");
+    const kresco = await loadKrescoIncomeAsAltegioRows({ dateFrom, dateTo });
+    return {
+      rows: kresco.rows.filter((row) => !isZasadnaPaymentHiddenInPayments([row.accountTitle], row.kyivDay)),
+      liveRows: 0,
+      dbRows: kresco.rows.length,
+      droppedMirrors: 0,
+    };
+  };
   const [income, bankAgg] = await Promise.all([
-    loadAltegioIncomeRows({ dateFrom, dateTo, fetchLive: params.fetchLive }),
+    loadIncome(),
     fetchBankIncomingByDayRange(dateFrom, dateTo),
   ]);
   const incomeRows = income.rows;

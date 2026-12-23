@@ -850,7 +850,7 @@ export function AdminToolsModal({
     }
   };
 
-  // Кількість кнопок: 117. При додаванні нової кнопки завжди додавати її в кінець відповідної категорії та оновлювати цю кількість у коментарі.
+  // Кількість кнопок: 118. При додаванні нової кнопки завжди додавати її в кінець відповідної категорії та оновлювати цю кількість у коментарі.
   const tools = [
     {
       category: "Тести",
@@ -2734,6 +2734,18 @@ export function AdminToolsModal({
             "Кнопка №117. Дописати в реєстр завдатків рядки «Вирівняно за Altegio», щоб залишки дорівнювали знімку Altegio? Це крок дня перемикання на Kresco. Спершу перегляньте сухий прогін у кнопці №116.",
           successMessage: (data: any) =>
             `✍️ Вирівняно рахунків: ${data.applied}\nРеєстр тепер дорівнює Altegio: ${data.totalAltegio}`,
+        },
+        {
+          icon: "🏦",
+          label: "Банк: порівняти доходи Altegio з оплатами Kresco за 30 днів (безготівка)",
+          endpoint: `/api/admin/bank/payment-reconciliation/income-source-compare?from=${new Date(Date.now() - 29 * 86400000).toLocaleDateString("en-CA", { timeZone: "Europe/Kyiv" })}`,
+          method: "GET" as const,
+          successMessage: (data: any) => {
+            const uah = (kop: any) => (Number(kop || 0) / 100).toLocaleString("uk-UA");
+            const t = data.totals || {};
+            const line = (r: any) => `${r.kyivDay} ${r.payerName}: ${uah(r.amountKop)} (${r.note || r.kind})`;
+            return `🏦 Доходи ${data.dateFrom} — ${data.dateTo}\n\nAltegio: ${uah(t.altegioKop)} (${t.altegioRows} рядків)\nKresco: ${uah(t.krescoKop)} (${t.krescoRows} рядків)\nЗбіглося: ${t.matchedRows}\nДнів з різницею: ${t.daysWithDiff}\n\nЛише в Altegio (${t.onlyAltegio}):\n${(data.onlyAltegio || []).map(line).join("\n") || "—"}\n\nЛише в Kresco (${t.onlyKresco}):\n${(data.onlyKresco || []).map(line).join("\n") || "—"}\n\nРізні день/сума/рахунок (${t.mismatched}):\n${(data.mismatched || []).map((m: any) => `${line(m.altegio)} ↔ ${m.kresco.kyivDay} ${uah(m.kresco.amountKop)} [${(m.reasons || []).join(", ")}]`).join("\n") || "—"}`;
+          },
         },
       ],
     },

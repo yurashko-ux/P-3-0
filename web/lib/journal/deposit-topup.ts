@@ -100,6 +100,8 @@ export async function topUpDepositFromAppointment(input: DepositTopUpFromAppoint
       altegioDocumentId: result.documentId,
       altegioDepositTxId: result.depositTransactionId,
       altegioPaymentTxId: result.paymentTransactionId,
+      incomeAccountId: accountId,
+      incomeAccountTitle: account.title,
       kyivDay: appointment.kyivDay,
       comment: input.comment || `Поповнення з каси`,
       title: deposit.title,

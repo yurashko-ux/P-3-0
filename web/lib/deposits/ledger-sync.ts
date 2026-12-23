@@ -28,6 +28,9 @@ type Movement = {
   altegioDocumentId: number | null;
   salonAppointmentId: string | null;
   salonCheckoutId: string | null;
+  /** Поповнення: рахунок надходження (Altegio account). */
+  incomeAccountId: number | null;
+  incomeAccountTitle: string | null;
 };
 
 /**
@@ -78,6 +81,8 @@ export async function syncDepositLedger(options: { apply?: boolean; applyIfAncho
         operationDate: true,
         amountKopiykas: true,
         paymentPurpose: true,
+        accountId: true,
+        accountTitle: true,
         rawData: true,
       },
     }),
@@ -124,6 +129,8 @@ export async function syncDepositLedger(options: { apply?: boolean; applyIfAncho
       altegioDocumentId: row.documentId,
       salonAppointmentId: null,
       salonCheckoutId: null,
+      incomeAccountId: Number(row.accountId) > 0 ? Number(row.accountId) : null,
+      incomeAccountTitle: row.accountTitle || null,
     });
   }
 
@@ -147,6 +154,8 @@ export async function syncDepositLedger(options: { apply?: boolean; applyIfAncho
       altegioDocumentId: null,
       salonAppointmentId: c.appointmentId,
       salonCheckoutId: c.id,
+      incomeAccountId: null,
+      incomeAccountTitle: null,
     });
   }
   movements.sort((a, b) => a.at.getTime() - b.at.getTime());

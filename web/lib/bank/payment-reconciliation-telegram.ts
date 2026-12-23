@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { ensureKrescoDocumentForPayment, isAltegioDisabled } from "@/lib/bank/kresco-payment-document";
+import { ensureKrescoDocumentForPayment, isKrescoDocumentFirst } from "@/lib/bank/kresco-payment-document";
 import { kvRead, kvWrite } from "@/lib/kv";
 import { sendMessage, answerCallbackQuery, editMessageText, deleteMessage } from "@/lib/telegram/api";
 import { TELEGRAM_ENV } from "@/lib/telegram/env";
@@ -1112,7 +1112,7 @@ export async function finalizePendingPaymentFromTelegram(params: {
   }
 
   // Altegio вимкнено: зводимо платіж документом Креско за обраною статтею
-  if (isAltegioDisabled()) {
+  if (await isKrescoDocumentFirst()) {
     const kresco = await ensureKrescoDocumentForPayment(params.bankStatementItemId, {
       fromPending: true,
       createdBy: params.createdBy ?? "admin",
@@ -1170,7 +1170,7 @@ async function createExpenseAndNotifyTelegram(params: {
   interactionMessageId?: number;
 }) {
   const botToken = getPaymentReconciliationBotToken();
-  if (isAltegioDisabled()) {
+  if (await isKrescoDocumentFirst()) {
     // Altegio вимкнено: документ лише в Креско
     const kresco = await ensureKrescoDocumentForPayment(params.bankStatementItemId, {
       fromPending: true,

@@ -247,6 +247,9 @@ export type AppendTopUpParams = {
   altegioDocumentId?: number | null;
   altegioDepositTxId?: number | null;
   altegioPaymentTxId?: number | null;
+  /** Рахунок надходження грошей (Каса / ФОП) — для зведення з банком. */
+  incomeAccountId?: number | null;
+  incomeAccountTitle?: string | null;
   kyivDay?: string;
   comment?: string | null;
   createdBy?: string | null;
@@ -289,6 +292,8 @@ export async function appendDepositTopUp(params: AppendTopUpParams) {
       altegioDocumentId: params.altegioDocumentId || null,
       altegioDepositTxId: params.altegioDepositTxId || null,
       altegioPaymentTxId: params.altegioPaymentTxId || null,
+      incomeAccountId: params.incomeAccountId || null,
+      incomeAccountTitle: params.incomeAccountTitle || null,
       kyivDay: params.kyivDay || kyivCalendarTodayYmd(),
       comment: params.comment || null,
       createdBy: params.createdBy || null,

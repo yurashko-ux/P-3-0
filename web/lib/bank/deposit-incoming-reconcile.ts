@@ -2,6 +2,8 @@
 // Зведення з monobank — лише через incoming-reconcile (ті самі правила, що для іменованих).
 // Готівкові рахунки Altegio не зводимо; bankStatementItemId без реального банку не показуємо як «зведено».
 
+import { isKrescoMaster } from "@/lib/kresco-mode";
+import { loadKrescoIncomeAsAltegioRows } from "@/lib/bank/incoming-kresco-income";
 import { findNearestRecordAfterPayment } from "@/lib/altegio/deposit-attribution";
 import { isDepositTopUpPaymentPurpose } from "@/lib/altegio/payment-purpose-labels";
 import { fetchIncomingPaymentsWithDocumentNumbers } from "@/lib/altegio/incoming-payments";
@@ -274,7 +276,11 @@ export async function syncDepositIncomingMatches(
   }
 
   const clientIdByTransactionId = new Map<number, number>();
-  try {
+  if (await isKrescoMaster()) {
+    // Після перемикання на Kresco клієнт поповнення — з реєстру завдатків, без запиту в Altegio.
+    const kresco = await loadKrescoIncomeAsAltegioRows({ dateFrom: preview.dateFrom, dateTo: preview.dateTo });
+    for (const [id, clientId] of kresco.clientIdByReconcileId) clientIdByTransactionId.set(id, clientId);
+  } else try {
     const payments = await fetchIncomingPaymentsWithDocumentNumbers({
       dateFrom: preview.dateFrom,
       dateTo: preview.dateTo,
