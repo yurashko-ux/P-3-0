@@ -850,7 +850,7 @@ export function AdminToolsModal({
     }
   };
 
-  // Кількість кнопок: 118. При додаванні нової кнопки завжди додавати її в кінець відповідної категорії та оновлювати цю кількість у коментарі.
+  // Кількість кнопок: 119. При додаванні нової кнопки завжди додавати її в кінець відповідної категорії та оновлювати цю кількість у коментарі.
   const tools = [
     {
       category: "Тести",
@@ -2746,6 +2746,13 @@ export function AdminToolsModal({
             const line = (r: any) => `${r.kyivDay} ${r.payerName}: ${uah(r.amountKop)} (${r.note || r.kind})`;
             return `🏦 Доходи ${data.dateFrom} — ${data.dateTo}\n\nAltegio: ${uah(t.altegioKop)} (${t.altegioRows} рядків)\nKresco: ${uah(t.krescoKop)} (${t.krescoRows} рядків)\nЗбіглося: ${t.matchedRows}\nДнів з різницею: ${t.daysWithDiff}\n\nЛише в Altegio (${t.onlyAltegio}):\n${(data.onlyAltegio || []).map(line).join("\n") || "—"}\n\nЛише в Kresco (${t.onlyKresco}):\n${(data.onlyKresco || []).map(line).join("\n") || "—"}\n\nРізні день/сума/рахунок (${t.mismatched}):\n${(data.mismatched || []).map((m: any) => `${line(m.altegio)} ↔ ${m.kresco.kyivDay} ${uah(m.kresco.amountKop)} [${(m.reasons || []).join(", ")}]`).join("\n") || "—"}`;
           },
+        },
+        {
+          icon: "🔀",
+          label: "Перемикач переходу на Kresco: режим і список готовності",
+          endpoint: "page:kresco-switch",
+          method: "GET" as const,
+          pagePath: "/admin/kresco-switch",
         },
       ],
     },
