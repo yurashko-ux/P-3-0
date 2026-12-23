@@ -5,7 +5,12 @@
 
 import { prisma } from "@/lib/prisma";
 import { parseStaffIdsJson } from "@/lib/journal/line-staff";
-import { calculatePayAccrual, type PayPeriodBases, type PaySchemeLike } from "@/lib/team/pay-scheme-calc";
+import {
+  baseMemberIdOf,
+  calculatePayAccrual,
+  type PayPeriodBases,
+  type PaySchemeLike,
+} from "@/lib/team/pay-scheme-calc";
 
 export type PayrollSchemePart = {
   schemeId: string;
@@ -80,6 +85,8 @@ export function accruePersonDay(input: {
   schemes: SchemeRow[];
   bases: PayPeriodBases;
   worked: boolean;
+  /** Бази іншої людини того ж дня — для «% від послуг підопічного майстра». */
+  basesOfMember?: (memberId: string) => PayPeriodBases;
 }): { amountUah: number; parts: PayrollSchemePart[] } {
   const parts: PayrollSchemePart[] = [];
   const bases = input.bases;
@@ -105,7 +112,17 @@ export function accruePersonDay(input: {
       case "fixed_day":
         if (input.worked) push(scheme, calculatePayAccrual(scheme, { ...zero, workDays: 1 }));
         break;
-      case "pct_services":
+      case "pct_services": {
+        const baseMemberId = baseMemberIdOf(scheme.params);
+        if (baseMemberId) {
+          // Старший майстер: % від послуг підопічного, а не від власних.
+          const mentee = input.basesOfMember ? input.basesOfMember(baseMemberId) : zero;
+          push(scheme, calculatePayAccrual(scheme, { ...zero, servicesUah: mentee.servicesUah }));
+        } else {
+          push(scheme, calculatePayAccrual(scheme, bases));
+        }
+        break;
+      }
       case "pct_turnover":
       case "pct_hair":
       case "pct_goods":
@@ -303,6 +320,15 @@ export async function buildPayrollMonth(month: string): Promise<PayrollMonth> {
           goodsUah: base.goodsUah,
           hairSalesUah: base.hairSalesUah,
           workDays: base.worked ? 1 : 0,
+        },
+        basesOfMember: (memberId) => {
+          const other = bases.get(keyOf(day, memberId)) || emptyBase();
+          return {
+            servicesUah: other.servicesUah,
+            goodsUah: other.goodsUah,
+            hairSalesUah: other.hairSalesUah,
+            workDays: other.worked ? 1 : 0,
+          };
         },
       });
       row[person.id] = {

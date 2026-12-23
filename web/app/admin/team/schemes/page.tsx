@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState } from "react";
 import { TEAM_PAY_KINDS, TEAM_PAY_KIND_LABELS, type TeamPayKind } from "@/lib/team/constants";
 import { sanitizeSchemeParams } from "@/lib/team/pay-scheme-calc";
 
+type MemberOption = { id: string; name: string; salonRole: string };
+
 type SchemeRow = {
   id: string;
   title: string;
@@ -17,7 +19,7 @@ function numParam(params: Record<string, unknown> | null | undefined, key: strin
   return typeof v === "number" && Number.isFinite(v) ? String(v) : typeof v === "string" ? v : "";
 }
 
-function paramsForKind(kind: TeamPayKind, form: Record<string, string>): Record<string, number> {
+function paramsForKind(kind: TeamPayKind, form: Record<string, string>): Record<string, number | string> {
   const n = (k: string) => {
     const v = Number(form[k]);
     return Number.isFinite(v) ? v : 0;
@@ -29,7 +31,10 @@ function paramsForKind(kind: TeamPayKind, form: Record<string, string>): Record<
     case "fixed_amount":
       return { fixedAmount: n("fixedAmount") };
     case "pct_services":
-      return { pctServices: n("pctServices") };
+      // baseMemberId — чиї послуги база (підопічний майстер); порожньо — власні.
+      return form.baseMemberId
+        ? { pctServices: n("pctServices"), baseMemberId: form.baseMemberId }
+        : { pctServices: n("pctServices") };
     case "pct_turnover":
       return { pctTurnover: n("pctTurnover") };
     case "pct_hair":
@@ -52,12 +57,23 @@ function paramsForKind(kind: TeamPayKind, form: Record<string, string>): Record<
   }
 }
 
-function summarizeParams(kind: string, params: Record<string, unknown> | null): string {
+function summarizeParams(
+  kind: string,
+  params: Record<string, unknown> | null,
+  memberNames: Map<string, string>,
+): string {
   if (!params) return "—";
   const bits: string[] = [];
+  const baseMemberId = typeof params.baseMemberId === "string" ? params.baseMemberId : "";
   if (params.fixedUah != null) bits.push(`оклад ${params.fixedUah} ₴`);
   if (params.fixedAmount != null) bits.push(`фікс. ${params.fixedAmount} ₴`);
-  if (params.pctServices != null) bits.push(`${params.pctServices}% послуги`);
+  if (params.pctServices != null) {
+    bits.push(
+      baseMemberId
+        ? `${params.pctServices}% послуг майстра ${memberNames.get(baseMemberId) || "(картку не знайдено)"}`
+        : `${params.pctServices}% послуги`,
+    );
+  }
   if (params.pctTurnover != null) bits.push(`${params.pctTurnover}% оборот`);
   if (params.pctHairSales != null) bits.push(`${params.pctHairSales}% волосся`);
   if (params.pctGoods != null) bits.push(`${params.pctGoods}% товари`);
@@ -71,6 +87,7 @@ const emptyForm = {
   fixedUah: "",
   fixedAmount: "",
   pctServices: "",
+  baseMemberId: "",
   pctTurnover: "",
   pctHairSales: "",
   pctGoods: "",
@@ -86,6 +103,7 @@ export default function TeamSchemesPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(emptyForm);
   const [showForm, setShowForm] = useState(false);
+  const [members, setMembers] = useState<MemberOption[]>([]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -95,6 +113,20 @@ export default function TeamSchemesPage() {
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Помилка схем");
       setSchemes(json.schemes || []);
+      // Імена людей — для списку «чиї послуги база» і підписів схем.
+      const membersRes = await fetch("/api/admin/team/members", { credentials: "include" });
+      const membersJson = await membersRes.json().catch(() => ({}));
+      if (membersRes.ok && membersJson.ok) {
+        setMembers(
+          (membersJson.members || []).map((m: MemberOption) => ({
+            id: m.id,
+            name: m.name,
+            salonRole: m.salonRole,
+          })),
+        );
+      } else {
+        console.warn("[team/schemes] Не вдалося завантажити людей команди", membersJson?.error);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Помилка");
     } finally {
@@ -121,6 +153,7 @@ export default function TeamSchemesPage() {
       fixedUah: numParam(p, "fixedUah"),
       fixedAmount: numParam(p, "fixedAmount"),
       pctServices: numParam(p, "pctServices"),
+      baseMemberId: typeof p.baseMemberId === "string" ? p.baseMemberId : "",
       pctTurnover: numParam(p, "pctTurnover"),
       pctHairSales: numParam(p, "pctHairSales"),
       pctGoods: numParam(p, "pctGoods"),
@@ -138,6 +171,7 @@ export default function TeamSchemesPage() {
         fixedUah: form.fixedUah,
         fixedAmount: form.fixedAmount,
         pctServices: form.pctServices,
+        baseMemberId: form.baseMemberId,
         pctTurnover: form.pctTurnover,
         pctHairSales: form.pctHairSales,
         pctGoods: form.pctGoods,
@@ -207,6 +241,9 @@ export default function TeamSchemesPage() {
   }
 
   const kind = form.kind;
+  const memberNames = new Map(members.map((m) => [m.id, m.name]));
+  // Майстри першими; якщо в схемі вже обрана людина з іншою роллю — теж показуємо.
+  const masterOptions = members.filter((m) => m.salonRole === "master" || m.id === form.baseMemberId);
 
   return (
     <main className="p-3 space-y-3 max-w-4xl">
@@ -282,6 +319,26 @@ export default function TeamSchemesPage() {
               />
             </label>
           )}
+          {kind === "pct_services" && (
+            <label className="form-control">
+              <span className="label-text text-xs">Чиї послуги — база для %</span>
+              <select
+                className="select select-bordered select-sm"
+                value={form.baseMemberId}
+                onChange={(e) => setForm((f) => ({ ...f, baseMemberId: e.target.value }))}
+              >
+                <option value="">Власні послуги</option>
+                {masterOptions.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+              <span className="label-text-alt text-xs text-gray-500 mt-1">
+                Для старшого майстра: % рахується від послуг обраного підопічного майстра.
+              </span>
+            </label>
+          )}
           {kind === "pct_turnover" && (
             <label className="form-control">
               <span className="label-text text-xs">% від обороту</span>
@@ -351,7 +408,7 @@ export default function TeamSchemesPage() {
                 <div className="text-xs text-gray-500">
                   {TEAM_PAY_KIND_LABELS[s.kind as TeamPayKind] || s.kind}
                 </div>
-                <div className="text-xs mt-1">{summarizeParams(s.kind, s.params)}</div>
+                <div className="text-xs mt-1">{summarizeParams(s.kind, s.params, memberNames)}</div>
               </div>
               <div className="flex gap-1 shrink-0">
                 <button className="btn btn-ghost btn-xs" onClick={() => openEdit(s)}>

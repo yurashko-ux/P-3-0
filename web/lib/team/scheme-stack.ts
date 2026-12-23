@@ -3,7 +3,12 @@
 // «% від обороту» і «% від товарів» — різні бази, це не колізія.
 
 import type { TeamPayKind } from "@/lib/team/constants";
-import { calculatePayAccrual, type PayPeriodBases, type PaySchemeLike } from "@/lib/team/pay-scheme-calc";
+import {
+  baseMemberIdOf,
+  calculatePayAccrual,
+  type PayPeriodBases,
+  type PaySchemeLike,
+} from "@/lib/team/pay-scheme-calc";
 
 export type SchemeComponent =
   | "fixed_month"
@@ -62,16 +67,19 @@ export function componentsOfKind(kind: string): SchemeComponent[] {
 }
 
 export function findSchemeCollisions(schemes: SchemeRef[]): SchemeCollision[] {
-  const byComponent = new Map<SchemeComponent, SchemeRef[]>();
+  // «% від послуг підопічного» б'є в послуги іншої людини — це окрема база, не колізія з власними %.
+  const byComponent = new Map<string, { component: SchemeComponent; list: SchemeRef[] }>();
   for (const scheme of schemes) {
+    const baseMemberId = baseMemberIdOf(scheme.params as Record<string, unknown> | null | undefined);
     for (const component of componentsOfKind(scheme.kind)) {
-      const list = byComponent.get(component) || [];
-      if (!list.some((s) => s.id === scheme.id)) list.push(scheme);
-      byComponent.set(component, list);
+      const key = component === "pct_services" && baseMemberId ? `${component}|${baseMemberId}` : component;
+      const entry = byComponent.get(key) || { component, list: [] };
+      if (!entry.list.some((s) => s.id === scheme.id)) entry.list.push(scheme);
+      byComponent.set(key, entry);
     }
   }
   const collisions: SchemeCollision[] = [];
-  for (const [component, list] of byComponent) {
+  for (const { component, list } of byComponent.values()) {
     if (list.length < 2) continue;
     collisions.push({
       component,

@@ -37,6 +37,15 @@ function num(params: Record<string, unknown> | null | undefined, key: string): n
   return 0;
 }
 
+/**
+ * Для «% від послуг»: id картки команди (TeamMember), чиї послуги — база нарахування
+ * (старший майстер отримує % від послуг молодого, якого навчає). Порожньо — власні послуги.
+ */
+export function baseMemberIdOf(params: Record<string, unknown> | null | undefined): string | null {
+  const v = params?.baseMemberId;
+  return typeof v === "string" && v.trim() !== "" ? v.trim() : null;
+}
+
 /** Весь оборот = послуги + усі товари (узгоджено з Altegio payroll total_sum). */
 export function fullTurnoverUah(bases: PayPeriodBases): number {
   return Math.max(0, bases.servicesUah) + Math.max(0, bases.goodsUah);
@@ -73,7 +82,9 @@ export function calculatePayAccrual(scheme: PaySchemeLike, bases: PayPeriodBases
     case "pct_services": {
       const pct = num(params, "pctServices");
       const amount = (services * pct) / 100;
-      return { amountUah: amount, breakdown: `${pct}% від послуг ${services} ₴` };
+      // Якщо задано baseMemberId, у bases уже підставлено послуги підопічного майстра.
+      const whose = baseMemberIdOf(params) ? "підопічного " : "";
+      return { amountUah: amount, breakdown: `${pct}% від послуг ${whose}${services} ₴` };
     }
     case "pct_turnover": {
       const pct = num(params, "pctTurnover");
@@ -125,9 +136,9 @@ export function calculatePayAccrual(scheme: PaySchemeLike, bases: PayPeriodBases
 export function sanitizeSchemeParams(
   kind: string,
   params: Record<string, unknown> | null | undefined,
-): Record<string, number> {
+): Record<string, number | string> {
   const src = params || {};
-  const out: Record<string, number> = {};
+  const out: Record<string, number | string> = {};
   const take = (key: string) => {
     const v = num(src, key);
     if (v !== 0 || src[key] != null) out[key] = v;
@@ -140,9 +151,12 @@ export function sanitizeSchemeParams(
     case "fixed_amount":
       take("fixedAmount");
       break;
-    case "pct_services":
+    case "pct_services": {
       take("pctServices");
+      const baseMemberId = baseMemberIdOf(src);
+      if (baseMemberId) out.baseMemberId = baseMemberId;
       break;
+    }
     case "pct_turnover":
       take("pctTurnover");
       break;
