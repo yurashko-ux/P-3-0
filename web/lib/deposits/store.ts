@@ -249,6 +249,37 @@ async function markDriftIfNeeded(accountId: string, localBalance: number, altegi
   }
 }
 
+/**
+ * Завдаток лише в Kresco для картки клієнта (після перемикання: клієнт без завдатку чи без номера Altegio).
+ * Є активний завдаток картки без номера Altegio — повертаємо його, інакше створюємо з нульовим залишком.
+ */
+export async function ensureKrescoDepositAccount(params: { directClientId: string; title?: string | null }) {
+  const directClientId = String(params.directClientId || "").trim();
+  if (!directClientId) throw new Error("Немає картки клієнта для завдатку");
+  const existing = await prisma.clientDepositAccount.findFirst({
+    where: { directClientId, isActive: true, altegioDepositId: null },
+    orderBy: { createdAt: "asc" },
+  });
+  if (existing) return existing;
+  const client = await prisma.directClient.findUnique({
+    where: { id: directClientId },
+    select: { altegioClientId: true },
+  });
+  const created = await prisma.clientDepositAccount.create({
+    data: {
+      directClientId,
+      altegioClientId: client?.altegioClientId ?? null,
+      title: params.title || "Особистий рахунок",
+      balance: 0,
+      source: "kresco",
+      syncStatus: "synced",
+      syncError: "Altegio: не продубльовано — завдаток лише в Kresco",
+    },
+  });
+  console.log(`[deposits] Створено завдаток лише в Kresco ${created.id} для картки ${directClientId}`);
+  return created;
+}
+
 /** Рахунок реєстру для запису: власний номер завдатку Kresco, інакше — за номерами Altegio (як і раніше). */
 async function resolveLedgerAccount(params: {
   depositAccountId?: string | null;
