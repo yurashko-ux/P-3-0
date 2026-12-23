@@ -1934,7 +1934,8 @@ export function JournalAppointmentForm({
               <div className="text-xs bg-amber-50 border border-amber-100 rounded-lg px-2 py-1.5">
                 Завдаток:{" "}
                 <span className="font-semibold tabular-nums">
-                  {money(depositBalance != null ? depositBalance : 0)} ₴
+                  {/* Поки залишок вантажиться — «…», а не 0 */}
+                  {depositBalance != null ? `${money(depositBalance)} ₴` : "…"}
                 </span>
               </div>
               {paid > 0 && (

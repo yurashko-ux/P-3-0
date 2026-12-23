@@ -9,6 +9,7 @@
 import { Prisma } from "@prisma/client";
 import { staffKeyOf } from "@/lib/journal/staff-key";
 import { prisma } from "@/lib/prisma";
+import { isKrescoMaster } from "@/lib/kresco-mode";
 import { addDays, daysBetween, kyivDayStartUtc, kyivToday } from "./period";
 import type {
   AccountKind,
@@ -287,6 +288,15 @@ export async function loadDashboard(from: string, to: string): Promise<Dashboard
     }),
   ]);
 
+  // Клієнт салону в переписках: до перемикання — є номер Altegio (як і раніше).
+  // Після перемикання нові клієнти номера Altegio не мають — клієнт також той, хто вже був на візиті в журналі.
+  const krescoMaster = isFuture ? false : await isKrescoMaster();
+  const isClientSql = krescoMaster
+    ? Prisma.sql`(c."altegioClientId" IS NOT NULL OR EXISTS (
+        SELECT 1 FROM salon_appointments sa
+        WHERE sa."directClientId" = c.id AND sa.status <> 'deleted' AND sa.attendance = 1))`
+    : Prisma.sql`c."altegioClientId" IS NOT NULL`;
+
   // Те, що вже сталося: для майбутнього періоду цих даних не існує — запитів не робимо.
   const past = isFuture
     ? null
@@ -315,7 +325,7 @@ export async function loadDashboard(from: string, to: string): Promise<Dashboard
         }),
         // 9. Переписки: рахуємо людьми, окремо ліди й клієнти. Лід — картка, якої ще немає в базі клієнтів салону.
         prisma.$queryRaw<ChatSqlRow[]>`
-          SELECT CASE WHEN c."altegioClientId" IS NULL THEN 'lead' ELSE 'client' END AS grp,
+          SELECT CASE WHEN ${isClientSql} THEN 'client' ELSE 'lead' END AS grp,
             count(DISTINCT m."clientId")::int AS people,
             (count(DISTINCT m."clientId") FILTER (WHERE m.direction = 'outgoing'))::int AS answered
           FROM direct_messages m

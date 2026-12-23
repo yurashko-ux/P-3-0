@@ -56,14 +56,16 @@ function accountKey(id: number) {
   return `a:${id}`;
 }
 
-function depositKey(id: number) {
-  return `d:${id}`;
+/** Плитка завдатку: за власним номером Kresco (завдаток лише в Kresco має номер Altegio 0), інакше за номером Altegio. */
+function depositKey(d: { depositId: number; depositAccountId?: string }) {
+  return `d:${d.depositAccountId || d.depositId}`;
 }
 
-function parseKey(key: string): { kind: "account" | "deposit"; id: number } | null {
-  const m = /^(a|d):(\d+)$/.exec(key);
+function parseKey(key: string): { kind: "account" | "deposit"; id: number; ref: string } | null {
+  const m = /^(a|d):(.+)$/.exec(key);
   if (!m) return null;
-  return { kind: m[1] === "d" ? "deposit" : "account", id: Number(m[2]) };
+  if (m[1] === "a" && !/^\d+$/.test(m[2])) return null;
+  return { kind: m[1] === "d" ? "deposit" : "account", id: Number(m[2]) || 0, ref: m[2] };
 }
 
 /** Плитка «Долар» / USD-каса — ввід у $, конвертація в грн. */
@@ -203,7 +205,8 @@ export function JournalCheckoutModal({
           title: d.title || "Особистий рахунок",
           blocked: Boolean(d.blocked),
         }));
-        setClientDeposits(deps.filter((d) => d.depositId > 0));
+        // Завдаток лише в Kresco (номер Altegio 0) теж показуємо — сервер списує його за власним номером
+        setClientDeposits(deps.filter((d) => d.depositId > 0 || Boolean(d.depositAccountId)));
         setAlreadyPaid(Boolean(json.alreadyPaid));
         setAltegioPaid(Number(json.altegioPaid) || 0);
         setSyncError(json.checkout?.syncError || null);
@@ -368,7 +371,7 @@ export function JournalCheckoutModal({
           const parsed = parseKey(key);
           if (!parsed) throw new Error("Некоректний рахунок");
           if (parsed.kind === "deposit") {
-            const dep = clientDeposits.find((d) => d.depositId === parsed.id);
+            const dep = clientDeposits.find((d) => depositKey(d) === key);
             if (!dep) throw new Error("Завдаток не знайдено");
             if (dep.blocked) throw new Error("Рахунок заблоковано");
             if (dep.balance + 0.009 < money(amount)) {
@@ -377,10 +380,10 @@ export function JournalCheckoutModal({
               );
             }
             return {
-              accountId: parsed.id,
+              accountId: dep.depositId,
               amount: money(amount),
               paymentKind: "deposit" as const,
-              depositId: parsed.id,
+              depositId: dep.depositId,
               depositAccountId: dep.depositAccountId,
               accountTitle: `Завдаток: ${dep.title}`,
             };
@@ -646,7 +649,7 @@ export function JournalCheckoutModal({
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {usableDeposits.map((d) =>
               renderTile({
-                keyId: depositKey(d.depositId),
+                keyId: depositKey(d),
                 label: d.title || "Завдаток",
                 subtitle: "завдаток",
                 maxCap: d.balance,
