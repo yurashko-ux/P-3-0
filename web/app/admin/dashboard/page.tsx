@@ -559,12 +559,6 @@ function DashboardBody({ data, cash, capital }: { data: DashboardData; cash: Cas
                   { label: "Списано за період", value: formatUah(data.deposits.spend) },
                 ]
           }
-          note={
-            !future && data.deposits.topup === 0
-              ? "Поповнення поки не записуються в Kresco — з'являться після запуску обліку завдатків."
-              : undefined
-          }
-          noteTone="warn"
         />
         <Block
           label="Склад усього"
