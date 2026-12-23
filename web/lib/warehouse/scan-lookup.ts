@@ -22,6 +22,10 @@ const productSelect = {
   barcode: true,
   altegioGoodId: true,
   unit: true,
+  lengthCm: true,
+  group: { select: { title: true } },
+  // Залишки по складах — переоблік відрізняє «зайве» від «лежить на іншому складі»
+  stocks: { where: { quantity: { gt: 0 } }, select: { storageId: true, quantity: true, storage: { select: { title: true } } } },
 } as const;
 
 export type ScanLookupResult = {
