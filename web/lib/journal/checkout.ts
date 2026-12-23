@@ -69,7 +69,10 @@ export type CheckoutGoodLineInput = {
 };
 
 export type CheckoutPaymentLineInput = {
-  accountId: number;
+  /** Номер рахунку Altegio (або id завдатку) — для старих викликів */
+  accountId?: number;
+  /** Власний рахунок Kresco (головний для paymentKind=account) */
+  financeAccountId?: string | null;
   amount: number;
   paymentKind?: "account" | "deposit";
   depositId?: number | null;
@@ -88,6 +91,7 @@ export type CloseVisitInput = {
   payments?: CheckoutPaymentLineInput[];
   /** Legacy: один рахунок каси/ФОП */
   accountId?: number;
+  financeAccountId?: string | null;
   accountTitle?: string;
   /** Legacy: оплата лише з завдатку */
   depositId?: number | null;
@@ -143,6 +147,7 @@ export async function getCheckoutContext(appointmentId: string, catalogSearch?: 
     .filter((a) => !isDepositAccountTitle(a.title) && !hiddenAccountIds.has(Number(a.id) || 0))
     .map((a) => ({
       id: Number(a.id),
+      financeAccountId: a.financeAccountId,
       title: a.title,
       type: a.type,
     }))
@@ -645,6 +650,12 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
 
   const altegioClientId = Number(appointment.altegioClientId) || 0;
   const accounts = await listPaymentAccounts();
+  // Власний рахунок Kresco → номер Altegio (поки оплати дублюються в Altegio за ним)
+  const altegioIdOf = (financeAccountId: unknown): number => {
+    const own = typeof financeAccountId === "string" ? financeAccountId.trim() : "";
+    if (!own) return 0;
+    return Number(accounts.find((a) => a.financeAccountId === own)?.id) || 0;
+  };
 
   let paymentLines: NormalizedPayment[] = [];
 
@@ -655,7 +666,8 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
         const kind: "account" | "deposit" =
           p.paymentKind === "deposit" || Number(p.depositId) > 0 ? "deposit" : "account";
         const depositId = kind === "deposit" ? Number(p.depositId || p.accountId) || 0 : 0;
-        const accountId = kind === "deposit" ? depositId : Number(p.accountId) || 0;
+        const accountId =
+          kind === "deposit" ? depositId : altegioIdOf(p.financeAccountId) || Number(p.accountId) || 0;
         const currencyCode = String(p.currencyCode || "").trim().toUpperCase() || null;
         const amountFx =
           p.amountFx != null && Number(p.amountFx) > 0 ? toMoney(Number(p.amountFx)) : null;
@@ -689,7 +701,7 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
         },
       ];
     } else {
-      const accountId = Number(input.accountId) || 0;
+      const accountId = altegioIdOf(input.financeAccountId) || Number(input.accountId) || 0;
       if (!(accountId > 0)) throw new Error("Оберіть рахунок оплати");
       paymentLines = [
         {

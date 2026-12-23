@@ -269,9 +269,11 @@ export async function buildPayLedger(): Promise<PayLedger> {
 }
 
 /** Рахунки для виплати — ті самі, що в документах Каси. */
-export async function listPayoutAccounts(): Promise<Array<{ id: number; title: string }>> {
+export async function listPayoutAccounts(): Promise<
+  Array<{ id: number | null; financeAccountId: string; title: string }>
+> {
   const options = await listFinanceFormOptions();
-  return options.accounts.map((a) => ({ id: a.id, title: a.title }));
+  return options.accounts.map((a) => ({ id: a.id, financeAccountId: a.financeAccountId, title: a.title }));
 }
 
 async function salaryPurposeId(): Promise<string> {
@@ -303,6 +305,8 @@ export async function createPayEntry(
     kyivDay?: unknown;
     comment?: unknown;
     accountId?: unknown;
+    /** Власний рахунок Kresco (головний); accountId — номер Altegio для старих викликів */
+    financeAccountId?: unknown;
   },
   actor: PayActor,
 ) {
@@ -321,12 +325,14 @@ export async function createPayEntry(
 
   if (kind === "payout") {
     const accountId = Number(input.accountId) || 0;
-    if (!(accountId > 0)) throw new Error("Оберіть рахунок, з якого виплата");
+    const financeAccountId = typeof input.financeAccountId === "string" ? input.financeAccountId.trim() : "";
+    if (!financeAccountId && !(accountId > 0)) throw new Error("Оберіть рахунок, з якого виплата");
     // Розхід Каси з тією ж датою, що й виплата; час — полудень за Києвом.
     const doc = await createFinanceDocument({
       type: "expense",
       amount,
       accountId,
+      financeAccountId: financeAccountId || null,
       purposeId: await salaryPurposeId(),
       occurredAt: new Date(`${kyivDay}T12:00:00+02:00`),
       comment: `ЗП: ${member.name}${comment ? `. ${comment}` : ""}`,

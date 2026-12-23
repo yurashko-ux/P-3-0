@@ -224,7 +224,7 @@ export function missingPaymentFields(doc: { supplierName: string | null; payment
   const missing: string[] = [];
   if (!normalizeSupplierName(doc.supplierName)) missing.push("постачальник");
   if (plan.mode === "now") {
-    if (!plan.accountId) missing.push("рахунок оплати");
+    if (!plan.accountId && !plan.financeAccountId) missing.push("рахунок оплати");
     if (!(Number(plan.amount) > 0)) missing.push("сума оплати");
   }
   if (plan.mode === "prepaid" && !plan.financeDocumentIds?.length) missing.push("передоплата (оберіть платіж)");
@@ -259,6 +259,7 @@ export async function settleIntakePayment(documentId: string, postedBy?: string 
         type: "expense",
         amount: Number(plan.amount) || 0,
         accountId: Number(plan.accountId) || 0,
+        financeAccountId: plan.financeAccountId || null,
         purposeId: purpose.id,
         occurredAt: doc.occurredAt,
         comment: `Оплата прийомки «${doc.title || ""}» — ${supplierName}`,
@@ -272,7 +273,7 @@ export async function settleIntakePayment(documentId: string, postedBy?: string 
         where: { id: doc.id },
         data: { paymentPlan: { ...plan, createdFinanceDocumentId: finance.id, error: null } },
       });
-      console.log(`[supplier-debt] ✅ Прийомка ${doc.id}: розхід ${finance.id} ${plan.amount} з рахунку ${plan.accountId}`);
+      console.log(`[supplier-debt] ✅ Прийомка ${doc.id}: розхід ${finance.id} ${plan.amount} з рахунку ${plan.financeAccountId || plan.accountId}`);
       return;
     }
 

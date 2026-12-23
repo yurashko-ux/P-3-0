@@ -10,6 +10,7 @@ import { extractCurrencyAmountFromComment } from "@/lib/finance/encashment-accou
 import { isDepositTopUpPaymentPurpose } from "@/lib/altegio/payment-purpose-labels";
 import { isEurCashAccountTitle, isUsdCashAccountTitle } from "@/lib/journal/checkout";
 import { BANK_DOCUMENT_SOURCE } from "@/lib/bank/bank-document-source";
+import { financeAccountIdsByAltegio } from "@/lib/finance/own-accounts";
 import {
   CASH_LEDGER_HISTORY_FROM_KYIV_DAY,
   CASH_OPENING_KYIV_DAY,
@@ -151,16 +152,28 @@ export async function loadCashBookMovements(
   const byId = new Map(accounts.map((account) => [account.id, account]));
   const ids = accounts.map((account) => account.id);
   if (ids.length === 0) return [];
+  // Рухи шукаємо за власним рахунком Kresco: так їх видно й без номера Altegio в оплаті чи документі.
+  const financeIdByAltegio = await financeAccountIdsByAltegio(ids);
+  const altegioByFinanceId = new Map([...financeIdByAltegio.entries()].map(([altegioId, id]) => [id, altegioId]));
+  const financeIds = [...altegioByFinanceId.keys()];
+  if (financeIds.length < ids.length) {
+    console.warn(
+      `[finance/cash-posting] Рахунків без запису в довіднику Kresco: ${ids.length - financeIds.length} (${ids.filter((id) => !financeIdByAltegio.has(id)).join(", ")})`,
+    );
+  }
+  if (financeIds.length === 0) return [];
+  const accountOf = (financeAccountId: string | null | undefined) =>
+    financeAccountId ? byId.get(altegioByFinanceId.get(financeAccountId) ?? 0) : undefined;
 
   const [payments, documents] = await Promise.all([
     prisma.salonCheckoutPayment.findMany({
       where: {
-        accountId: { in: ids },
+        financeAccountId: { in: financeIds },
         checkout: { kyivDay: { gt: afterKyivDay } },
       },
       select: {
         id: true,
-        accountId: true,
+        financeAccountId: true,
         accountTitle: true,
         amount: true,
         amountFx: true,
@@ -183,7 +196,7 @@ export async function loadCashBookMovements(
         source: { in: ["kresco", BANK_DOCUMENT_SOURCE] },
         status: { not: "void" },
         kyivDay: { gt: afterKyivDay },
-        OR: [{ accountId: { in: ids } }, { counterAccountId: { in: ids } }],
+        OR: [{ financeAccountId: { in: financeIds } }, { counterFinanceAccountId: { in: financeIds } }],
       },
       select: {
         id: true,
@@ -192,8 +205,8 @@ export async function loadCashBookMovements(
         amountFx: true,
         counterAmountFx: true,
         comment: true,
-        accountId: true,
-        counterAccountId: true,
+        financeAccountId: true,
+        counterFinanceAccountId: true,
         accountTitle: true,
         counterAccountTitle: true,
         kyivDay: true,
@@ -209,7 +222,7 @@ export async function loadCashBookMovements(
   const movements: CashBookMovement[] = [];
 
   for (const payment of payments) {
-    const account = byId.get(payment.accountId);
+    const account = accountOf(payment.financeAccountId);
     if (!account) continue;
     const code = String(payment.currencyCode || "").toUpperCase();
     const fx = payment.amountFx != null && payment.amountFx > 0 ? payment.amountFx : 0;
@@ -238,15 +251,15 @@ export async function loadCashBookMovements(
     const base = doc.title?.trim() || doc.purposeTitle?.trim() || "Документ";
     const label = doc.comment?.trim() ? `${base} · ${doc.comment.trim()}` : base;
     const push = (
-      accountId: number | null | undefined,
+      financeAccountId: string | null | undefined,
       direction: "in" | "out",
       title: string | null | undefined,
       fxAmount: number | null,
       altegioTransactionId: number | null,
     ) => {
-      const id = Number(accountId) || 0;
-      const account = byId.get(id);
+      const account = accountOf(financeAccountId);
       if (!account) return;
+      const id = account.id;
       // Гривнева каса бере гривні, валютна — кількість валюти з документа
       const amount = money(account.currency === "UAH" ? doc.amountUah : (fxAmount ?? 0));
       if (!(amount > 0)) return;
@@ -270,12 +283,12 @@ export async function loadCashBookMovements(
       });
     };
     const sourceAltegioId = doc.altegioTransactionId ?? null;
-    if (doc.type === "income") push(doc.accountId, "in", doc.accountTitle, doc.amountFx, sourceAltegioId);
-    else if (doc.type === "expense") push(doc.accountId, "out", doc.accountTitle, doc.amountFx, sourceAltegioId);
+    if (doc.type === "income") push(doc.financeAccountId, "in", doc.accountTitle, doc.amountFx, sourceAltegioId);
+    else if (doc.type === "expense") push(doc.financeAccountId, "out", doc.accountTitle, doc.amountFx, sourceAltegioId);
     else if (doc.type === "transfer") {
-      push(doc.accountId, "out", doc.accountTitle, doc.amountFx, sourceAltegioId);
+      push(doc.financeAccountId, "out", doc.accountTitle, doc.amountFx, sourceAltegioId);
       push(
-        doc.counterAccountId,
+        doc.counterFinanceAccountId,
         "in",
         doc.counterAccountTitle,
         doc.counterAmountFx,

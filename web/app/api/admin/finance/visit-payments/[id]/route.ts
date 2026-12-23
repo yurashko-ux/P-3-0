@@ -16,6 +16,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
     await updateVisitPayment({
       id: params.id,
       accountId: Number(body.accountId) || 0,
+      financeAccountId: typeof body.financeAccountId === "string" ? body.financeAccountId : null,
       amountUah: Number(body.amountUah) || 0,
       amountFx: body.amountFx == null || body.amountFx === "" ? null : Number(body.amountFx),
     });

@@ -41,7 +41,7 @@ type PayoutRow = {
   createdBy: string | null;
 };
 
-type Account = { id: number; title: string };
+type Account = { id: number | null; financeAccountId: string; title: string };
 
 const uah = (n: number) => `${Math.round(n).toLocaleString("uk-UA")} грн`;
 const dmy = (ymd: string) => `${ymd.slice(8, 10)}.${ymd.slice(5, 7)}.${ymd.slice(0, 4)}`;
@@ -123,7 +123,7 @@ export default function HotelCommissionsPage() {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sourceCode: paying.code, accountId: Number(payAccount), comment: payComment }),
+        body: JSON.stringify({ sourceCode: paying.code, financeAccountId: payAccount, comment: payComment }),
       });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Помилка виплати");
@@ -325,7 +325,7 @@ export default function HotelCommissionsPage() {
               <select className="select select-bordered select-sm" value={payAccount} onChange={(e) => setPayAccount(e.target.value)}>
                 <option value="">— оберіть —</option>
                 {accounts.map((a) => (
-                  <option key={a.id} value={a.id}>
+                  <option key={a.financeAccountId} value={a.financeAccountId}>
                     {a.title}
                   </option>
                 ))}

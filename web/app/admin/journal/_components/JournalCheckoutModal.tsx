@@ -13,6 +13,8 @@ type CheckoutLine = {
 
 type CheckoutAccount = {
   id: number;
+  /** Власний рахунок Kresco — сервер обирає за ним, номер Altegio лише запасний */
+  financeAccountId?: string;
   title: string;
   type: string | null;
 };
@@ -395,6 +397,7 @@ export function JournalCheckoutModal({
             );
             return {
               accountId: parsed.id,
+              financeAccountId: acc.financeAccountId,
               amount: money(amount),
               paymentKind: "account" as const,
               accountTitle: acc.title,
@@ -405,6 +408,7 @@ export function JournalCheckoutModal({
           }
           return {
             accountId: parsed.id,
+            financeAccountId: acc.financeAccountId,
             amount: money(amount),
             paymentKind: "account" as const,
             accountTitle: acc.title,

@@ -20,6 +20,7 @@ export async function GET(req: NextRequest) {
         accountId: url.searchParams.get("accountId")
           ? Number(url.searchParams.get("accountId"))
           : null,
+        financeAccountId: url.searchParams.get("financeAccountId"),
         paymentKind: (url.searchParams.get("paymentKind") as "account" | "deposit" | "all") || "all",
         q: url.searchParams.get("q"),
         sort:

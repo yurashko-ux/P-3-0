@@ -3,7 +3,6 @@
 
 import { prisma } from "@/lib/prisma";
 import { kyivCalendarTodayYmd, kyivYmdFromDateTimeInput } from "@/lib/direct-kyiv-today";
-import { fetchAltegioAccounts } from "@/lib/altegio/accounts";
 import { ALTEGIO_ENV } from "@/lib/altegio/env";
 import {
   hiddenFinanceAccountIds,
@@ -62,8 +61,11 @@ export type CreateFinanceDocumentInput = {
   amount?: number;
   /** Для обміну між валютами: сума у валюті рахунку призначення */
   counterAmount?: number;
-  accountId: number;
+  /** Номер рахунку Altegio — для старих викликів; головний — financeAccountId */
+  accountId?: number | null;
+  financeAccountId?: string | null;
   counterAccountId?: number | null;
+  counterFinanceAccountId?: string | null;
   purposeId?: string | null;
   purposeExternalId?: number | null;
   purposeTitle?: string | null;
@@ -86,7 +88,11 @@ export async function listFinanceDocuments(params?: { limit?: number; type?: str
 export async function listFinanceFormOptions() {
   const companyId = resolveCompanyId();
   const [accounts, purposes, hiddenIds, pausedIds, accountArchive, expenseGroups] = await Promise.all([
-    fetchAltegioAccounts(),
+    // Рахунки — з власного довідника Kresco, без запиту в Altegio
+    prisma.financeAccount.findMany({
+      where: { archivedAt: null },
+      select: { id: true, altegioAccountId: true, title: true, kind: true },
+    }),
     prisma.altegioPaymentPurpose.findMany({
       where: {
         isActive: true,
@@ -103,9 +109,17 @@ export async function listFinanceFormOptions() {
   ]);
 
   return {
+    // id — номер Altegio (поки ним позначені старі виклики), financeAccountId — власний рахунок.
+    // type як в Altegio: "0" — каса, "1" — банк. Порядок — як віддавав Altegio (за номером).
     accounts: accounts
-      .map((a) => ({ id: Number(a.id), title: a.title, type: a.type }))
-      .filter((a) => a.id > 0 && !hiddenIds.has(a.id) && !pausedIds.has(a.id)),
+      .map((a) => ({
+        id: a.altegioAccountId ?? null,
+        financeAccountId: a.id,
+        title: a.title,
+        type: a.kind === "cash" ? "0" : "1",
+      }))
+      .filter((a) => a.id == null || (!hiddenIds.has(a.id) && !pausedIds.has(a.id)))
+      .sort((a, b) => (a.id ?? Number.MAX_SAFE_INTEGER) - (b.id ?? Number.MAX_SAFE_INTEGER) || a.title.localeCompare(b.title, "uk")),
     accountArchive,
     expenseGroups: expenseGroups.map((group) => ({ id: group.id, title: group.title })),
     purposes: purposes.map((p) => ({
@@ -128,20 +142,30 @@ export async function createFinanceDocument(input: CreateFinanceDocumentInput) {
   const amount = toMoney(Number(input.amount ?? input.amountUah) || 0);
   if (!(amount > 0)) throw new Error("Сума має бути більше 0");
 
-  const accountId = Number(input.accountId) || 0;
-  if (!(accountId > 0)) throw new Error("Оберіть рахунок");
-
   const options = await listFinanceFormOptions();
-  const account = options.accounts.find((a) => a.id === accountId);
-  if (!account) throw new Error("Рахунок Altegio не знайдено");
+  // Рахунок — власний id Kresco (головний) або номер Altegio (старі виклики)
+  const pickAccount = (financeAccountId: unknown, altegioId: unknown) => {
+    const own = typeof financeAccountId === "string" ? financeAccountId.trim() : "";
+    if (own) return options.accounts.find((a) => a.financeAccountId === own) || null;
+    const num = Number(altegioId) || 0;
+    return num > 0 ? options.accounts.find((a) => a.id === num) || null : null;
+  };
+  if (!input.financeAccountId && !(Number(input.accountId) > 0)) throw new Error("Оберіть рахунок");
+  const account = pickAccount(input.financeAccountId, input.accountId);
+  if (!account) throw new Error("Рахунок не знайдено");
+  const accountId = account.id;
 
   let counterAccountId: number | null = null;
+  let counterFinanceAccountId: string | null = null;
   let counterAccountTitle: string | null = null;
   if (type === "transfer") {
-    counterAccountId = Number(input.counterAccountId) || 0;
-    if (!(counterAccountId > 0)) throw new Error("Оберіть рахунок призначення");
-    const counter = options.accounts.find((a) => a.id === counterAccountId);
+    if (!input.counterFinanceAccountId && !(Number(input.counterAccountId) > 0)) {
+      throw new Error("Оберіть рахунок призначення");
+    }
+    const counter = pickAccount(input.counterFinanceAccountId, input.counterAccountId);
     if (!counter) throw new Error("Рахунок призначення не знайдено");
+    counterAccountId = counter.id;
+    counterFinanceAccountId = counter.financeAccountId;
     counterAccountTitle = counter.title;
   }
 
@@ -206,8 +230,10 @@ export async function createFinanceDocument(input: CreateFinanceDocumentInput) {
       kyivDay,
       occurredAt,
       accountId,
+      financeAccountId: account.financeAccountId,
       accountTitle: account.title,
       counterAccountId,
+      counterFinanceAccountId,
       counterAccountTitle,
       purposeId,
       purposeTitle,

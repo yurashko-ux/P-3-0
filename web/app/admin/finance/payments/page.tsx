@@ -4,7 +4,7 @@ import Link from "next/link";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
-type AccountOpt = { id: number; title: string };
+type AccountOpt = { id: number; title: string; financeAccountId?: string | null };
 
 type PayRow = {
   id: string;
@@ -14,7 +14,9 @@ type PayRow = {
   occurredAt: string;
   client: string;
   master: string;
-  accountId: number;
+  accountId: number | null;
+  /** Власний рахунок Kresco */
+  financeAccountId: string | null;
   accountTitle: string | null;
   amount: number;
   amountFx: number | null;
@@ -124,7 +126,7 @@ function FinanceVisitPaymentsInner() {
 
   function startEdit(row: PayRow) {
     setEditId(row.id);
-    setEditAccountId(String(row.accountId));
+    setEditAccountId(row.financeAccountId || "");
     setEditAmount(String(row.amount));
     setEditAmountFx(row.amountFx != null ? String(row.amountFx) : "");
     setError(null);
@@ -139,7 +141,7 @@ function FinanceVisitPaymentsInner() {
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          accountId: Number(editAccountId),
+          financeAccountId: editAccountId,
           amountUah: Number(String(editAmount).replace(",", ".")),
           amountFx: editAmountFx.trim() ? Number(String(editAmountFx).replace(",", ".")) : null,
         }),
@@ -301,11 +303,16 @@ function FinanceVisitPaymentsInner() {
                       value={editAccountId}
                       onChange={(e) => setEditAccountId(e.target.value)}
                     >
-                      {accounts.map((account) => (
-                        <option key={account.id} value={account.id}>
-                          {account.title}
-                        </option>
-                      ))}
+                      <option value="" disabled>
+                        — оберіть —
+                      </option>
+                      {accounts
+                        .filter((account) => account.financeAccountId)
+                        .map((account) => (
+                          <option key={account.financeAccountId} value={account.financeAccountId!}>
+                            {account.title}
+                          </option>
+                        ))}
                     </select>
                   ) : (
                     <>

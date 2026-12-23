@@ -28,7 +28,7 @@ type MirrorDoc = {
   counterCurrency: string | null;
   counterAmountFx: number | null;
   occurredAt: Date;
-  accountId: number;
+  accountId: number | null;
   accountTitle: string | null;
   counterAccountId: number | null;
   counterAccountTitle: string | null;
@@ -138,6 +138,11 @@ export async function mirrorFinanceDocumentToAltegio(
   if (doc.source !== "kresco" && doc.source !== "bank") throw new Error("Дублюються лише документи, створені в Kresco");
   if (doc.status === "void") throw new Error("Документ скасовано");
   if (doc.altegioTransactionId) return { mirrored: true };
+  // Рахунок лише в Kresco (немає номера Altegio) — в Altegio нема куди дублювати.
+  if (!doc.accountId || (doc.type === "transfer" && !doc.counterAccountId)) {
+    console.log(`[finance/documents-mirror] Документ ${doc.id}: рахунок лише в Kresco — в Altegio не дублюємо`);
+    return { mirrored: false };
+  }
 
   try {
     const plan = await planAltegioMirror(doc);

@@ -203,11 +203,18 @@ async function commissionPurposeId(): Promise<string> {
 /** Рахунки для виплати (як у «Розхід»). */
 export async function payoutAccounts() {
   const options = await listFinanceFormOptions();
-  return options.accounts.map((a) => ({ id: a.id, title: a.title }));
+  return options.accounts.map((a) => ({ id: a.id, financeAccountId: a.financeAccountId, title: a.title }));
 }
 
 /** Виплатити весь борг джерела: витрата Креско + позначка на комісіях. */
-export async function payHotelCommissions(input: { sourceCode: string; accountId: number; comment?: string; actor: string }) {
+export async function payHotelCommissions(input: {
+  sourceCode: string;
+  /** Номер рахунку Altegio — для старих викликів; головний — financeAccountId */
+  accountId?: number | null;
+  financeAccountId?: string | null;
+  comment?: string;
+  actor: string;
+}) {
   const source = await prisma.leadSource.findUnique({
     where: { code: input.sourceCode },
     select: { code: true, name: true, contactName: true, qrNumber: true },
@@ -225,6 +232,7 @@ export async function payHotelCommissions(input: { sourceCode: string; accountId
     type: "expense",
     amount,
     accountId: input.accountId,
+    financeAccountId: input.financeAccountId,
     purposeId: await commissionPurposeId(),
     comment: `Комісія за клієнтів з QR №${source.qrNumber ?? "?"} (${who}): ${unpaid.length} кл.${input.comment ? ` · ${input.comment}` : ""}`,
     createdBy: input.actor,

@@ -91,6 +91,12 @@ export async function GET(req: NextRequest) {
       select: { id: true },
     });
     if (accounts.length === 0) return NextResponse.json({ ok: true, rows: [], unlinkedDocuments: [] });
+    // Оплати й документи Kresco шукаємо за власним рахунком (номер Altegio в них може бути відсутній).
+    const ownAccount = await prisma.financeAccount.findUnique({
+      where: { altegioAccountId: Number(altegioAccountId) },
+      select: { id: true },
+    });
+    const financeAccountId = ownAccount?.id ?? "__немає__";
 
     const items = await prisma.bankStatementItem.findMany({
       where: { accountId: { in: accounts.map((account) => account.id) }, paymentsHiddenAt: null },
@@ -290,7 +296,7 @@ export async function GET(req: NextRequest) {
       // День оплати — день операції Altegio, а не день візиту: візит 13.11 могли оплатити 18.11
       const journalPayments = await prisma.salonCheckoutPayment.findMany({
         where: {
-          accountId: Number(altegioAccountId),
+          financeAccountId,
           checkout: { status: { not: "void" } },
           OR: [
             { checkout: { kyivDay: { in: incomingDays } } },
@@ -485,7 +491,7 @@ export async function GET(req: NextRequest) {
         status: { not: "void" },
         bankPaymentMatch: null,
         occurredAt: { gte: oldest },
-        OR: [{ accountId: Number(altegioAccountId) }, { counterAccountId: Number(altegioAccountId) }],
+        OR: [{ financeAccountId }, { counterFinanceAccountId: financeAccountId }],
       },
       select: {
         id: true,
@@ -495,14 +501,14 @@ export async function GET(req: NextRequest) {
         occurredAt: true,
         purposeTitle: true,
         title: true,
-        accountId: true,
+        financeAccountId: true,
         comment: true,
       },
       orderBy: { occurredAt: "desc" },
       take: 200,
     });
     const unlinkedDocuments = unlinked.map((doc) => {
-      const outgoing = doc.type === "expense" || (doc.type === "transfer" && doc.accountId === Number(altegioAccountId));
+      const outgoing = doc.type === "expense" || (doc.type === "transfer" && doc.financeAccountId === financeAccountId);
       return {
         id: doc.id,
         time: doc.occurredAt.toISOString(),
@@ -518,7 +524,7 @@ export async function GET(req: NextRequest) {
     const oldestDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv" }).format(oldest);
     const checkPayments = await prisma.salonCheckoutPayment.findMany({
       where: {
-        accountId: Number(altegioAccountId),
+        financeAccountId,
         paymentKind: "account",
         checkout: { kyivDay: { gte: oldestDay }, status: { not: "void" } },
       },

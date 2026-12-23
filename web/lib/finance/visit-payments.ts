@@ -1,7 +1,7 @@
 // Реєстр оплат візитів (SalonCheckoutPayment).
 
 import { prisma } from "@/lib/prisma";
-import { fetchAltegioAccounts } from "@/lib/altegio/accounts";
+import { resolveOwnAccount } from "@/lib/finance/own-accounts";
 import { isEurCashAccountTitle, isUsdCashAccountTitle } from "@/lib/journal/checkout";
 import { bankLinksForVisitPayments } from "@/lib/finance/visit-payment-bank";
 
@@ -13,6 +13,8 @@ export type ListVisitPaymentsParams = {
   from?: string | null;
   to?: string | null;
   accountId?: number | null;
+  /** Власний рахунок Kresco (головний фільтр); accountId — для старих викликів */
+  financeAccountId?: string | null;
   paymentKind?: "account" | "deposit" | "all" | null;
   q?: string | null;
   sort?: "date_desc" | "date_asc" | "amount_desc" | "amount_asc";
@@ -24,6 +26,7 @@ export async function listVisitPayments(params: ListVisitPaymentsParams = {}) {
   const from = String(params.from || "").trim();
   const to = String(params.to || "").trim();
   const accountId = Number(params.accountId) || 0;
+  const financeAccountId = String(params.financeAccountId || "").trim();
   const kind = params.paymentKind === "account" || params.paymentKind === "deposit" ? params.paymentKind : null;
   const q = String(params.q || "").trim();
   const sort = params.sort || "date_desc";
@@ -39,7 +42,7 @@ export async function listVisitPayments(params: ListVisitPaymentsParams = {}) {
 
   const rows = await prisma.salonCheckoutPayment.findMany({
     where: {
-      ...(accountId > 0 ? { accountId } : {}),
+      ...(financeAccountId ? { financeAccountId } : accountId > 0 ? { accountId } : {}),
       ...(kind ? { paymentKind: kind } : {}),
       checkout: {
         ...(from || to
@@ -117,6 +120,7 @@ export async function listVisitPayments(params: ListVisitPaymentsParams = {}) {
       client,
       master,
       accountId: row.accountId,
+      financeAccountId: row.financeAccountId,
       accountTitle: row.accountTitle,
       amount: toMoney(row.amount),
       amountFx: row.amountFx != null && row.amountFx > 0 ? toMoney(row.amountFx) : null,
@@ -198,18 +202,17 @@ async function refreshCheckoutPaidAmount(checkoutId: string) {
 
 export async function updateVisitPayment(input: {
   id: string;
-  accountId: number;
+  /** Номер рахунку Altegio — для старих викликів; головний — financeAccountId */
+  accountId?: number | null;
+  financeAccountId?: string | null;
   amountUah: number;
   amountFx?: number | null;
 }) {
   const row = await assertPaymentEditable(input.id);
-  const accountId = Number(input.accountId) || 0;
   const amountUah = toMoney(Number(input.amountUah) || 0);
-  if (!(accountId > 0)) throw new Error("Оберіть рахунок");
+  const account = await resolveOwnAccount({ financeAccountId: input.financeAccountId, accountId: input.accountId });
+  if (!account) throw new Error("Оберіть рахунок");
   if (!(amountUah > 0)) throw new Error("Сума має бути більше 0");
-  const accounts = await listVisitPaymentFilterAccounts();
-  const account = accounts.find((item) => item.id === accountId);
-  if (!account) throw new Error("Рахунок не знайдено");
 
   const fxAccount = isUsdCashAccountTitle(account.title) || isEurCashAccountTitle(account.title);
   const amountFx = toMoney(Number(input.amountFx) || 0);
@@ -218,7 +221,9 @@ export async function updateVisitPayment(input: {
   await prisma.salonCheckoutPayment.update({
     where: { id: row.id },
     data: {
-      accountId,
+      // Обидва поля разом: власний рахунок і, якщо є, номер Altegio (для дубля)
+      financeAccountId: account.financeAccountId,
+      accountId: account.altegioAccountId,
       accountTitle: account.title,
       amount: amountUah,
       amountFx: fxAccount ? amountFx : null,
@@ -227,7 +232,9 @@ export async function updateVisitPayment(input: {
     },
   });
   await refreshCheckoutPaidAmount(row.checkoutId);
-  console.log(`[finance/visit-payments] Оновлено платіж ${row.id}: рахунок ${accountId}, ${amountUah} грн`);
+  console.log(
+    `[finance/visit-payments] Оновлено платіж ${row.id}: рахунок «${account.title}» (${account.financeAccountId}, Altegio ${account.altegioAccountId ?? "—"}), ${amountUah} грн`,
+  );
 }
 
 export async function deleteVisitPayment(id: string) {
@@ -237,26 +244,28 @@ export async function deleteVisitPayment(id: string) {
   console.log(`[finance/visit-payments] Видалено платіж ${row.id} з чека ${row.checkoutId}`);
 }
 
+/** Рахунки для фільтра й редагування оплат — з власного довідника Kresco, без запиту в Altegio. */
 export async function listVisitPaymentFilterAccounts() {
-  const [fromDb, fromAltegio] = await Promise.all([
+  const [fromDb, own] = await Promise.all([
     prisma.salonCheckoutPayment.findMany({
       distinct: ["accountId"],
       select: { accountId: true, accountTitle: true },
       take: 200,
     }),
-    fetchAltegioAccounts().catch(() => []),
+    prisma.financeAccount.findMany({ select: { id: true, altegioAccountId: true, title: true } }),
   ]);
-  const map = new Map<number, string>();
-  for (const a of fromAltegio) {
-    const id = Number(a.id) || 0;
-    if (id > 0) map.set(id, a.title);
+  const map = new Map<number, { title: string; financeAccountId: string | null }>();
+  for (const a of own) {
+    const id = Number(a.altegioAccountId) || 0;
+    if (id > 0) map.set(id, { title: a.title, financeAccountId: a.id });
   }
   for (const row of fromDb) {
-    if (row.accountId > 0 && !map.has(row.accountId)) {
-      map.set(row.accountId, row.accountTitle || `Рахунок #${row.accountId}`);
+    const id = Number(row.accountId) || 0;
+    if (id > 0 && !map.has(id)) {
+      map.set(id, { title: row.accountTitle || `Рахунок #${id}`, financeAccountId: null });
     }
   }
   return Array.from(map.entries())
-    .map(([id, title]) => ({ id, title }))
+    .map(([id, value]) => ({ id, title: value.title, financeAccountId: value.financeAccountId }))
     .sort((a, b) => a.title.localeCompare(b.title, "uk"));
 }

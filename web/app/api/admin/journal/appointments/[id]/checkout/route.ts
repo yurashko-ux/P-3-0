@@ -74,6 +74,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       ? body.payments
           .map((p: any) => ({
             accountId: Number(p.accountId) || 0,
+            financeAccountId: typeof p.financeAccountId === "string" ? p.financeAccountId : null,
             amount: Number(p.amount) || 0,
             paymentKind:
               p.paymentKind === "deposit" || Number(p.depositId) > 0
@@ -86,7 +87,10 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
             currencyCode: typeof p.currencyCode === "string" ? p.currencyCode : null,
             fxRate: p.fxRate != null ? Number(p.fxRate) : null,
           }))
-          .filter((p: { amount: number; accountId: number }) => p.amount > 0 && p.accountId > 0)
+          .filter(
+            (p: { amount: number; accountId: number; financeAccountId: string | null }) =>
+              p.amount > 0 && (p.accountId > 0 || Boolean(p.financeAccountId)),
+          )
       : undefined;
     const createdBy =
       auth.type === "user" && auth.userId
@@ -100,6 +104,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       goods,
       payments,
       accountId: Number(body.accountId) || 0,
+      financeAccountId: typeof body.financeAccountId === "string" ? body.financeAccountId : null,
       accountTitle: typeof body.accountTitle === "string" ? body.accountTitle : undefined,
       depositId,
       comment: typeof body.comment === "string" ? body.comment : undefined,

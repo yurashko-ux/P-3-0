@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 import type { IntakePaymentPlan, PaymentPlanMode, SupplierOpenPayment } from "@/lib/finance/supplier-debt";
 
-type Account = { id: number; title: string };
+type Account = { id: number | null; financeAccountId: string; title: string };
 
 export type IntakePaymentValue = {
   supplierName: string;
@@ -62,7 +62,9 @@ export function IntakePaymentFields({
       .then(([options, debt]) => {
         if (cancelled) return;
         if (!options?.ok || !debt?.ok) throw new Error(options?.error || debt?.error || "немає доступу до Каси");
-        setAccounts((options.accounts || []).map((a: Account) => ({ id: a.id, title: a.title })));
+        setAccounts(
+          (options.accounts || []).map((a: Account) => ({ id: a.id, financeAccountId: a.financeAccountId, title: a.title })),
+        );
         setOpenPayments(debt.openPayments || []);
       })
       .catch((err) => {
@@ -74,7 +76,10 @@ export function IntakePaymentFields({
   }, []);
 
   const setPlan = (patch: Partial<IntakePaymentPlan>) => onChange({ ...value, plan: { ...plan, ...patch } });
-  const account = accounts.find((a) => a.id === plan.accountId);
+  // Власний рахунок Kresco; старі плани прийомок мають лише номер Altegio
+  const account = plan.financeAccountId
+    ? accounts.find((a) => a.financeAccountId === plan.financeAccountId)
+    : accounts.find((a) => a.id != null && a.id === plan.accountId);
   const payCurrency = account ? accountCurrency(account.title) : null;
   const selected = new Set(plan.financeDocumentIds || []);
   // Спершу оплати цього постачальника, далі без постачальника; чужі не показуємо
@@ -117,18 +122,21 @@ export function IntakePaymentFields({
           <FieldRow label="З рахунку">
             <select
               className={`${fieldClass} max-w-[260px]`}
-              value={plan.accountId || ""}
+              value={account?.financeAccountId || ""}
               onChange={(e) => {
-                const id = Number(e.target.value) || null;
-                const next = accounts.find((a) => a.id === id);
+                const next = accounts.find((a) => a.financeAccountId === e.target.value);
                 // Сума підставляється, коли валюта рахунку збігається з валютою прийомки
                 const autoAmount = next && accountCurrency(next.title) === totalCurrency && total > 0 ? total : plan.amount;
-                setPlan({ accountId: id, amount: autoAmount ?? null });
+                setPlan({
+                  financeAccountId: next?.financeAccountId ?? null,
+                  accountId: next?.id ?? null,
+                  amount: autoAmount ?? null,
+                });
               }}
             >
               <option value="">— оберіть касу чи ФОП —</option>
               {accounts.map((a) => (
-                <option key={a.id} value={a.id}>
+                <option key={a.financeAccountId} value={a.financeAccountId}>
                   {a.title}
                 </option>
               ))}

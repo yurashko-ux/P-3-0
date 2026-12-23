@@ -6,7 +6,8 @@ import { isSupplierPaymentPurpose } from "@/lib/finance/supplier-settlement-shar
 
 export type CashDocumentType = "income" | "expense" | "transfer";
 
-type AccountOpt = { id: number; title: string };
+/** id — номер Altegio (може бути відсутній), financeAccountId — власний рахунок Kresco, ним і обираємо. */
+type AccountOpt = { id: number | null; financeAccountId: string; title: string };
 type PurposeOpt = {
   id: string;
   title: string;
@@ -225,8 +226,8 @@ export function CashDocumentModal({
     () => groupPurposes(type, purposeOptions, expenseGroups),
     [type, purposeOptions, expenseGroups],
   );
-  const currency = accountCurrency(accounts.find((account) => String(account.id) === accountId)?.title);
-  const counterCurrency = accountCurrency(accounts.find((account) => String(account.id) === counterAccountId)?.title);
+  const currency = accountCurrency(accounts.find((account) => account.financeAccountId === accountId)?.title);
+  const counterCurrency = accountCurrency(accounts.find((account) => account.financeAccountId === counterAccountId)?.title);
   const exchange = type === "transfer" && Boolean(counterAccountId) && currency !== counterCurrency;
 
   // Курс журналу на дату документа: той самий робочий курс, що й у журналі записів
@@ -335,12 +336,12 @@ export function CashDocumentModal({
       const payload: Record<string, unknown> = {
         type,
         amount: Number(amount.replace(",", ".")),
-        accountId: Number(accountId),
+        financeAccountId: accountId,
         comment: comment || null,
         occurredAt: occurredAtFromDate(occurredAt),
       };
       if (type === "transfer") {
-        payload.counterAccountId = Number(counterAccountId);
+        payload.counterFinanceAccountId = counterAccountId;
         if (exchange) payload.counterAmount = Number(counterAmount.replace(",", "."));
       } else {
         payload.purposeId = purposeId || null;
@@ -368,8 +369,8 @@ export function CashDocumentModal({
       value={value}
       onChange={onChange}
       options={accounts
-        .filter((account) => String(account.id) !== excludeId)
-        .map((account) => ({ value: String(account.id), label: account.title }))}
+        .filter((account) => account.financeAccountId !== excludeId)
+        .map((account) => ({ value: account.financeAccountId, label: account.title }))}
     />
   );
 

@@ -20,7 +20,9 @@ export type DepositTopUpFromAppointmentInput = {
   appointmentId: string;
   depositId: number;
   amount: number;
-  accountId: number;
+  /** Номер рахунку Altegio — для старих викликів; головний — financeAccountId */
+  accountId?: number;
+  financeAccountId?: string | null;
   accountTitle?: string;
   comment?: string;
 };
@@ -42,13 +44,19 @@ export async function topUpDepositFromAppointment(input: DepositTopUpFromAppoint
 
   const depositId = Number(input.depositId) || 0;
   const amount = toMoney(Number(input.amount) || 0);
-  const accountId = Number(input.accountId) || 0;
+  const financeAccountId = typeof input.financeAccountId === "string" ? input.financeAccountId.trim() : "";
   if (!(depositId > 0)) throw new Error("Оберіть завдаток");
   if (!(amount > 0)) throw new Error("Сума поповнення має бути більше 0");
-  if (!(accountId > 0)) throw new Error("Оберіть рахунок (Каса / ФОП), з якого поповнюєте");
 
+  // Рахунок — власний id Kresco (головний) або номер Altegio (старі виклики)
   const accounts = await listPaymentAccounts();
-  const account = accounts.find((a) => Number(a.id) === accountId);
+  const account = financeAccountId
+    ? accounts.find((a) => a.financeAccountId === financeAccountId)
+    : accounts.find((a) => Number(a.id) === (Number(input.accountId) || 0));
+  if (!financeAccountId && !(Number(input.accountId) > 0)) {
+    throw new Error("Оберіть рахунок (Каса / ФОП), з якого поповнюєте");
+  }
+  const accountId = Number(account?.id) || 0;
   if (!account) throw new Error("Рахунок не знайдено");
   if (isDepositAccountTitle(account.title)) {
     throw new Error("Для поповнення оберіть касу/ФОП, а не особистий рахунок");

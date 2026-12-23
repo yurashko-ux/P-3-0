@@ -15,6 +15,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       depositId: Number(body.depositId) || 0,
       amount: Number(body.amount) || 0,
       accountId: Number(body.accountId) || 0,
+      financeAccountId: typeof body.financeAccountId === "string" ? body.financeAccountId : null,
       accountTitle: typeof body.accountTitle === "string" ? body.accountTitle : undefined,
       comment: typeof body.comment === "string" ? body.comment : undefined,
     });

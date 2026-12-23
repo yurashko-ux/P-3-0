@@ -77,6 +77,7 @@ export async function POST(req: NextRequest) {
     const payout = await payHotelCommissions({
       sourceCode: String(body.sourceCode || ""),
       accountId: Number(body.accountId) || 0,
+      financeAccountId: typeof body.financeAccountId === "string" ? body.financeAccountId : null,
       comment: typeof body.comment === "string" ? body.comment : undefined,
       actor: actorOf(auth),
     });

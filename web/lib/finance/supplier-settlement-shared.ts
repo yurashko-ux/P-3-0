@@ -10,6 +10,8 @@ export type IntakePaymentPlan = {
   mode: PaymentPlanMode;
   /** now: рахунок Altegio (каса / ФОП), з якого платимо */
   accountId?: number | null;
+  /** now: власний рахунок Kresco (головний); accountId — номер Altegio для старих планів */
+  financeAccountId?: string | null;
   /** now: сума у валюті рахунку */
   amount?: number | null;
   /** prepaid: розходи «Закупівля товарів», зроблені раніше */
@@ -35,6 +37,7 @@ export function parsePaymentPlan(raw: unknown): IntakePaymentPlan | null {
   return {
     mode,
     accountId: Number(value.accountId) || null,
+    financeAccountId: typeof value.financeAccountId === "string" && value.financeAccountId.trim() ? value.financeAccountId.trim() : null,
     amount: Number(value.amount) || null,
     financeDocumentIds: Array.isArray(value.financeDocumentIds) ? value.financeDocumentIds.map(String).filter(Boolean) : [],
     createdFinanceDocumentId: typeof value.createdFinanceDocumentId === "string" ? value.createdFinanceDocumentId : null,

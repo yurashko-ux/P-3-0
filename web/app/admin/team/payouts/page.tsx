@@ -43,7 +43,7 @@ type Unassigned = {
 type Ledger = {
   startDay: string;
   canEdit: boolean;
-  accounts: Array<{ id: number; title: string }>;
+  accounts: Array<{ id: number | null; financeAccountId: string; title: string }>;
   people: Person[];
   entries: Entry[];
   unassigned: Unassigned[];
@@ -88,7 +88,8 @@ export default function TeamPayoutsPage() {
     teamMemberId: "",
     kind: "payout" as Kind,
     amount: "",
-    accountId: "",
+    /** Власний рахунок Kresco */
+    financeAccountId: "",
     kyivDay: todayKyiv(),
     comment: "",
   });
@@ -156,11 +157,11 @@ export default function TeamPayoutsPage() {
       setError("Вкажіть суму");
       return;
     }
-    if (form.kind === "payout" && !form.accountId) {
+    if (form.kind === "payout" && !form.financeAccountId) {
       setError("Оберіть рахунок, з якого виплата");
       return;
     }
-    const account = data?.accounts.find((a) => String(a.id) === form.accountId);
+    const account = data?.accounts.find((a) => a.financeAccountId === form.financeAccountId);
     const what =
       form.kind === "payout"
         ? `Виплатити ${person.name} ${formatUah(amount)} ₴ з «${account?.title || "?"}» (${formatDay(form.kyivDay)})?\n\nУ Касі Kresco з'явиться розхід «Зарплата співробітникам».`
@@ -288,12 +289,12 @@ export default function TeamPayoutsPage() {
                 <span className="label-text text-xs text-gray-500">З рахунку</span>
                 <select
                   className="select select-bordered select-sm"
-                  value={form.accountId}
-                  onChange={(e) => setForm((f) => ({ ...f, accountId: e.target.value }))}
+                  value={form.financeAccountId}
+                  onChange={(e) => setForm((f) => ({ ...f, financeAccountId: e.target.value }))}
                 >
                   <option value="">—</option>
                   {data.accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
+                    <option key={a.financeAccountId} value={a.financeAccountId}>
                       {a.title}
                     </option>
                   ))}
