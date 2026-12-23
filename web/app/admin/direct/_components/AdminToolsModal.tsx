@@ -850,7 +850,7 @@ export function AdminToolsModal({
     }
   };
 
-  // Кількість кнопок: 119. При додаванні нової кнопки завжди додавати її в кінець відповідної категорії та оновлювати цю кількість у коментарі.
+  // Кількість кнопок: 120. При додаванні нової кнопки завжди додавати її в кінець відповідної категорії та оновлювати цю кількість у коментарі.
   const tools = [
     {
       category: "Тести",
@@ -2753,6 +2753,14 @@ export function AdminToolsModal({
           endpoint: "page:kresco-switch",
           method: "GET" as const,
           pagePath: "/admin/kresco-switch",
+        },
+        {
+          icon: "📦",
+          label: "Склад: порівняти залишки Kresco з Altegio",
+          endpoint: "/api/admin/warehouse/compare-altegio",
+          method: "GET" as const,
+          successMessage: (data: any) =>
+            `📦 Залишки Kresco ↔ Altegio (сума по товару, усі склади)\n\nТоварів в Altegio: ${data.goodsAltegio}\nКарток Kresco: ${data.productsKresco}\nРозбіжностей: ${data.diffCount}${data.notInKresco ? ` (з них немає в Kresco: ${data.notInKresco})` : ""}\n\n${(data.rows || []).map((r: any) => `${r.title}: Kresco ${r.kresco} / Altegio ${r.altegio} (${r.diff > 0 ? "+" : ""}${r.diff})`).join("\n")}`,
         },
       ],
     },

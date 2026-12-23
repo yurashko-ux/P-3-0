@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { importWarehouseFromAltegio } from "@/lib/warehouse/import-from-altegio";
+import { compareWarehouseWithAltegio } from "@/lib/warehouse/compare-altegio";
+import { isKrescoMaster } from "@/lib/kresco-mode";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -26,6 +28,12 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    // Після перемикання на Kresco склад Kresco головний: залишки з Altegio не переписуємо, лише порівнюємо.
+    if (await isKrescoMaster()) {
+      const compare = await compareWarehouseWithAltegio(50);
+      console.log("[cron/sync-warehouse-mirror] Режим Kresco: лише порівняння", { diffCount: compare.diffCount });
+      return NextResponse.json({ ok: true, mode: "kresco", compare });
+    }
     console.log("[cron/sync-warehouse-mirror] Старт дзеркала складу з Altegio");
     const result = await importWarehouseFromAltegio({ createdBy: "cron" });
     console.log("[cron/sync-warehouse-mirror] Готово", result);
