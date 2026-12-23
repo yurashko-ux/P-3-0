@@ -13,6 +13,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     const result = await topUpDepositFromAppointment({
       appointmentId: params.id,
       depositId: Number(body.depositId) || 0,
+      depositAccountId: typeof body.depositAccountId === "string" ? body.depositAccountId : null,
       amount: Number(body.amount) || 0,
       accountId: Number(body.accountId) || 0,
       financeAccountId: typeof body.financeAccountId === "string" ? body.financeAccountId : null,

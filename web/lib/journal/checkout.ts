@@ -75,7 +75,10 @@ export type CheckoutPaymentLineInput = {
   financeAccountId?: string | null;
   amount: number;
   paymentKind?: "account" | "deposit";
+  /** Номер завдатку Altegio — для старих викликів */
   depositId?: number | null;
+  /** Власний номер завдатку Kresco (головний для paymentKind=deposit) */
+  depositAccountId?: string | null;
   accountTitle?: string;
   /** Сума у валюті рахунку (напр. $) */
   amountFx?: number | null;
@@ -104,6 +107,8 @@ type NormalizedPayment = {
   amount: number;
   paymentKind: "account" | "deposit";
   depositId: number | null;
+  /** Власний номер завдатку Kresco */
+  depositAccountId: string | null;
   accountTitle: string;
   amountFx: number | null;
   currencyCode: string | null;
@@ -663,8 +668,9 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
     paymentLines = input.payments
       .map((p) => {
         const amount = toMoney(Number(p.amount) || 0);
+        const ownDepositId = typeof p.depositAccountId === "string" ? p.depositAccountId.trim() : "";
         const kind: "account" | "deposit" =
-          p.paymentKind === "deposit" || Number(p.depositId) > 0 ? "deposit" : "account";
+          p.paymentKind === "deposit" || Number(p.depositId) > 0 || Boolean(ownDepositId) ? "deposit" : "account";
         const depositId = kind === "deposit" ? Number(p.depositId || p.accountId) || 0 : 0;
         const accountId =
           kind === "deposit" ? depositId : altegioIdOf(p.financeAccountId) || Number(p.accountId) || 0;
@@ -677,13 +683,14 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
           amount,
           paymentKind: kind,
           depositId: kind === "deposit" ? depositId : null,
+          depositAccountId: kind === "deposit" && ownDepositId ? ownDepositId : null,
           accountTitle: String(p.accountTitle || "").trim(),
           amountFx,
           currencyCode,
           fxRate,
         };
       })
-      .filter((p) => p.amount > 0 && p.accountId > 0);
+      .filter((p) => p.amount > 0 && (p.accountId > 0 || Boolean(p.depositAccountId)));
   } else {
     // Legacy: один рахунок або один завдаток
     const legacyDepositId = Number(input.depositId) || 0;
@@ -694,6 +701,7 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
           amount: paidAmount,
           paymentKind: "deposit",
           depositId: legacyDepositId,
+          depositAccountId: null,
           accountTitle: String(input.accountTitle || "").trim(),
           amountFx: null,
           currencyCode: null,
@@ -709,6 +717,7 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
           amount: paidAmount,
           paymentKind: "account",
           depositId: null,
+          depositAccountId: null,
           accountTitle: String(input.accountTitle || "").trim(),
           amountFx: null,
           currencyCode: null,
@@ -736,9 +745,12 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
 
   let depositMeta: { depositId: number; title: string; balance: number } | null = null;
   if (depositParts.length > 0) {
-    const depositId = depositParts[0].depositId!;
     // Залишок веде реєстр Kresco; Altegio отримує лише дубль списання.
-    const deposit = await getDepositAvailableForCheckout(depositId, appointment.checkout?.id);
+    // Завдаток — за власним номером Kresco, інакше за номером Altegio (старі виклики).
+    const deposit = await getDepositAvailableForCheckout(
+      depositParts[0].depositAccountId || depositParts[0].depositId!,
+      appointment.checkout?.id,
+    );
     if (!deposit) throw new Error("Завдаток клієнта не знайдено в Kresco");
     if (deposit.blocked) throw new Error("Особистий рахунок клієнта заблоковано");
     if (deposit.available + 0.009 < depositParts[0].amount) {
@@ -746,9 +758,17 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
         `Недостатньо на завдаткові: ${deposit.available.toLocaleString("uk-UA")} грн, потрібно ${depositParts[0].amount.toLocaleString("uk-UA")} грн`,
       );
     }
+    const depositId = Number(deposit.altegioDepositId) || 0;
     depositMeta = { depositId, title: deposit.title, balance: deposit.available };
+    depositParts[0].depositId = depositId || null;
+    depositParts[0].depositAccountId = deposit.accountId;
     depositParts[0].accountTitle = depositParts[0].accountTitle || `Завдаток: ${depositMeta.title}`;
     depositParts[0].accountId = depositId;
+    // Завдаток лише в Kresco: в Altegio нема з чого списати — оплату не дублюємо
+    if (!(depositId > 0) && !skipAltegioWrite) {
+      console.log(`[journal/checkout] Завдаток ${deposit.accountId} лише в Kresco — оплату в Altegio не дублюємо`);
+      skipAltegioWrite = true;
+    }
   }
 
   const hiddenAccountIds = await hiddenFinanceAccountIds();
@@ -914,7 +934,8 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
   }
 
   const paymentCreate = paymentLines.map((p) => ({
-    accountId: p.accountId,
+    accountId: p.accountId > 0 ? p.accountId : null,
+    depositAccountId: p.paymentKind === "deposit" ? p.depositAccountId : null,
     accountTitle: p.accountTitle || null,
     amount: p.amount,
     paymentKind: p.paymentKind,
@@ -965,7 +986,7 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
 
   const hasDeposit = depositParts.length === 1;
   const depositAmount = hasDeposit ? depositParts[0].amount : 0;
-  const depositId = hasDeposit ? depositParts[0].depositId! : 0;
+  const depositId = hasDeposit ? Number(depositParts[0].depositId) || 0 : 0;
 
   try {
     let transactionIds: number[] = [];
@@ -1093,9 +1114,11 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
     });
 
     let depositAccountId: string | null = null;
-    if (hasDeposit && depositMeta && altegioClientId > 0) {
+    const depositAccountIdPart = hasDeposit ? depositParts[0].depositAccountId : null;
+    if (hasDeposit && depositMeta && (altegioClientId > 0 || depositAccountIdPart)) {
       try {
         const spend = await appendDepositSpend({
+          depositAccountId: depositAccountIdPart,
           altegioClientId,
           altegioDepositId: depositId,
           amount: depositAmount,
@@ -1226,6 +1249,7 @@ export async function retryCheckoutAltegioMirror(appointmentId: string, createdB
       accountTitle: p.accountTitle || undefined,
       amount: p.amount,
       paymentKind: p.paymentKind === "deposit" ? "deposit" : "account",
+      depositAccountId: p.paymentKind === "deposit" ? p.depositAccountId : null,
       amountFx: p.amountFx,
       currencyCode: p.currencyCode,
       fxRate: p.fxRate,

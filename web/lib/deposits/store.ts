@@ -14,7 +14,10 @@ const DRIFT_EPS = 1; // грн
 export const DEPOSIT_ANCHOR_COMMENT = "Старт реєстру: знімок Altegio";
 
 export type ClientDepositOption = {
+  /** Номер завдатку Altegio (0 — завдаток лише в Kresco) */
   depositId: number;
+  /** Власний номер завдатку Kresco — головний ключ */
+  depositAccountId: string;
   balance: number;
   title: string;
   blocked: boolean;
@@ -37,8 +40,8 @@ export async function listClientDepositOptions(params: {
   if (or.length === 0) return [];
   const load = () =>
     prisma.clientDepositAccount.findMany({
-      where: { OR: or, isActive: true, altegioDepositId: { not: null } },
-      select: { altegioDepositId: true, balance: true, title: true, blocked: true },
+      where: { OR: or, isActive: true },
+      select: { id: true, altegioDepositId: true, balance: true, title: true, blocked: true },
     });
   let accounts = await load();
   if (accounts.length === 0 && altegioClientId > 0) {
@@ -65,7 +68,8 @@ export async function listClientDepositOptions(params: {
   }
   return accounts
     .map((a) => ({
-      depositId: Number(a.altegioDepositId),
+      depositId: Number(a.altegioDepositId) || 0,
+      depositAccountId: a.id,
       balance: toMoney(a.balance),
       title: a.title || "Особистий рахунок",
       blocked: Boolean(a.blocked),
@@ -77,11 +81,18 @@ export async function listClientDepositOptions(params: {
  * Скільки можна списати з завдатку за реєстром Kresco.
  * Повтор чека: його попереднє списання вже в реєстрі, тож повертаємо його до доступного залишку.
  */
-export async function getDepositAvailableForCheckout(altegioDepositId: number, checkoutId?: string | null) {
-  const account = await prisma.clientDepositAccount.findUnique({
-    where: { altegioDepositId },
-    select: { id: true, balance: true, title: true, blocked: true, isActive: true },
-  });
+export async function getDepositAvailableForCheckout(
+  /** Власний номер завдатку Kresco (рядок) або номер Altegio (число, старі виклики) */
+  deposit: string | number,
+  checkoutId?: string | null,
+) {
+  const select = { id: true, balance: true, title: true, blocked: true, isActive: true, altegioDepositId: true } as const;
+  const account =
+    typeof deposit === "string"
+      ? await prisma.clientDepositAccount.findUnique({ where: { id: deposit }, select })
+      : Number(deposit) > 0
+        ? await prisma.clientDepositAccount.findUnique({ where: { altegioDepositId: Number(deposit) }, select })
+        : null;
   if (!account || !account.isActive) return null;
   const previous = checkoutId
     ? await prisma.clientDepositLedgerEntry.findFirst({
@@ -91,6 +102,7 @@ export async function getDepositAvailableForCheckout(altegioDepositId: number, c
     : null;
   return {
     accountId: account.id,
+    altegioDepositId: account.altegioDepositId ?? null,
     title: account.title || "особистий рахунок",
     blocked: account.blocked,
     available: toMoney(account.balance + Math.abs(previous?.amount ?? 0)),
@@ -237,9 +249,34 @@ async function markDriftIfNeeded(accountId: string, localBalance: number, altegi
   }
 }
 
+/** Рахунок реєстру для запису: власний номер завдатку Kresco, інакше — за номерами Altegio (як і раніше). */
+async function resolveLedgerAccount(params: {
+  depositAccountId?: string | null;
+  altegioClientId?: number | null;
+  altegioDepositId?: number | null;
+  directClientId?: string | null;
+  title?: string | null;
+}) {
+  if (params.depositAccountId) {
+    const own = await prisma.clientDepositAccount.findUnique({ where: { id: params.depositAccountId } });
+    if (!own) throw new Error("Завдаток не знайдено в реєстрі Kresco");
+    return own;
+  }
+  return ensureDepositAccount({
+    altegioClientId: Number(params.altegioClientId) || 0,
+    altegioDepositId: params.altegioDepositId,
+    directClientId: params.directClientId,
+    title: params.title,
+  });
+}
+
 export type AppendTopUpParams = {
-  altegioClientId: number;
-  altegioDepositId: number;
+  /** Номер клієнта Altegio — для старих викликів (з depositAccountId не потрібен) */
+  altegioClientId?: number | null;
+  /** Номер завдатку Altegio — для старих викликів; головний — depositAccountId */
+  altegioDepositId?: number | null;
+  /** Власний номер завдатку Kresco */
+  depositAccountId?: string | null;
   amount: number;
   balanceAfter?: number | null;
   appointmentId?: string | null;
@@ -270,12 +307,7 @@ export async function appendDepositTopUp(params: AppendTopUpParams) {
     }
   }
 
-  const account = await ensureDepositAccount({
-    altegioClientId: params.altegioClientId,
-    altegioDepositId: params.altegioDepositId,
-    directClientId: params.directClientId,
-    title: params.title,
-  });
+  const account = await resolveLedgerAccount(params);
 
   const balanceAfter =
     params.balanceAfter != null && Number.isFinite(Number(params.balanceAfter))
@@ -314,8 +346,12 @@ export async function appendDepositTopUp(params: AppendTopUpParams) {
 }
 
 export type AppendSpendParams = {
-  altegioClientId: number;
-  altegioDepositId: number;
+  /** Номер клієнта Altegio — для старих викликів (з depositAccountId не потрібен) */
+  altegioClientId?: number | null;
+  /** Номер завдатку Altegio — для старих викликів; головний — depositAccountId */
+  altegioDepositId?: number | null;
+  /** Власний номер завдатку Kresco */
+  depositAccountId?: string | null;
   amount: number;
   balanceAfter?: number | null;
   appointmentId?: string | null;
@@ -350,12 +386,7 @@ export async function appendDepositSpend(params: AppendSpendParams) {
     if (dup) return { entry: dup, accountId: dup.accountId };
   }
 
-  const account = await ensureDepositAccount({
-    altegioClientId: params.altegioClientId,
-    altegioDepositId: params.altegioDepositId,
-    directClientId: params.directClientId,
-    title: params.title,
-  });
+  const account = await resolveLedgerAccount(params);
 
   const balanceAfter =
     params.balanceAfter != null && Number.isFinite(Number(params.balanceAfter))

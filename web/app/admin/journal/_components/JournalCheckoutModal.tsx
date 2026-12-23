@@ -21,6 +21,8 @@ type CheckoutAccount = {
 
 type ClientDeposit = {
   depositId: number;
+  /** Власний номер завдатку Kresco — сервер обирає за ним */
+  depositAccountId?: string;
   balance: number;
   title: string;
   blocked: boolean;
@@ -193,6 +195,7 @@ export function JournalCheckoutModal({
         setAccounts(json.accounts || []);
         const deps: ClientDeposit[] = (json.clientDeposits || []).map((d: any) => ({
           depositId: Number(d.depositId) || 0,
+          depositAccountId: typeof d.depositAccountId === "string" ? d.depositAccountId : undefined,
           balance: Number(d.balance) || 0,
           title: d.title || "Особистий рахунок",
           blocked: Boolean(d.blocked),
@@ -375,6 +378,7 @@ export function JournalCheckoutModal({
               amount: money(amount),
               paymentKind: "deposit" as const,
               depositId: parsed.id,
+              depositAccountId: dep.depositAccountId,
               accountTitle: `Завдаток: ${dep.title}`,
             };
           }

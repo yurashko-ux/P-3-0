@@ -18,7 +18,10 @@ function isDepositAccountTitle(title: string): boolean {
 
 export type DepositTopUpFromAppointmentInput = {
   appointmentId: string;
-  depositId: number;
+  /** Номер завдатку Altegio — для старих викликів; головний — depositAccountId */
+  depositId?: number | null;
+  /** Власний номер завдатку Kresco */
+  depositAccountId?: string | null;
   amount: number;
   /** Номер рахунку Altegio — для старих викликів; головний — financeAccountId */
   accountId?: number;
@@ -42,10 +45,10 @@ export async function topUpDepositFromAppointment(input: DepositTopUpFromAppoint
     throw new Error("Немає id клієнта Altegio — спочатку привʼяжіть клієнта до запису");
   }
 
-  const depositId = Number(input.depositId) || 0;
+  const ownDepositId = typeof input.depositAccountId === "string" ? input.depositAccountId.trim() : "";
   const amount = toMoney(Number(input.amount) || 0);
   const financeAccountId = typeof input.financeAccountId === "string" ? input.financeAccountId.trim() : "";
-  if (!(depositId > 0)) throw new Error("Оберіть завдаток");
+  if (!ownDepositId && !(Number(input.depositId) > 0)) throw new Error("Оберіть завдаток");
   if (!(amount > 0)) throw new Error("Сума поповнення має бути більше 0");
 
   // Рахунок — власний id Kresco (головний) або номер Altegio (старі виклики)
@@ -67,8 +70,12 @@ export async function topUpDepositFromAppointment(input: DepositTopUpFromAppoint
     directClientId: appointment.directClientId,
     altegioClientId: clientId,
   });
-  const deposit = options.find((d) => d.depositId === depositId);
+  const deposit = ownDepositId
+    ? options.find((d) => d.depositAccountId === ownDepositId)
+    : options.find((d) => d.depositId === (Number(input.depositId) || 0));
   if (!deposit) throw new Error("Завдаток клієнта не знайдено в Kresco");
+  // Номер Altegio — лише для дубля; 0 — завдаток лише в Kresco
+  const depositId = deposit.depositId;
   if (deposit.blocked) throw new Error("Особистий рахунок заблоковано");
 
   const masterId =
@@ -79,7 +86,13 @@ export async function topUpDepositFromAppointment(input: DepositTopUpFromAppoint
         : null;
 
   // До перемикання — як зараз (змінна середовища). Після перемикання на Kresco поповнення дублюється в Altegio.
-  const skipAltegio = isJournalAltegioWriteSkipped() && !(await isKrescoMaster());
+  const skipAltegio =
+    (isJournalAltegioWriteSkipped() && !(await isKrescoMaster())) || !(depositId > 0) || !(accountId > 0);
+  if (!(depositId > 0) || !(accountId > 0)) {
+    console.log(
+      `[journal/deposit-topup] Завдаток чи рахунок лише в Kresco (deposit=${deposit.depositAccountId}, account=${account.financeAccountId}) — в Altegio не дублюємо`,
+    );
+  }
   const result = skipAltegio
     ? {
         documentId: null,
@@ -100,6 +113,7 @@ export async function topUpDepositFromAppointment(input: DepositTopUpFromAppoint
   try {
     // Залишок після поповнення рахує реєстр Kresco, а не відповідь Altegio.
     const entry = await appendDepositTopUp({
+      depositAccountId: deposit.depositAccountId,
       altegioClientId: clientId,
       altegioDepositId: depositId,
       amount,

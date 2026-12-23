@@ -77,19 +77,20 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
             financeAccountId: typeof p.financeAccountId === "string" ? p.financeAccountId : null,
             amount: Number(p.amount) || 0,
             paymentKind:
-              p.paymentKind === "deposit" || Number(p.depositId) > 0
+              p.paymentKind === "deposit" || Number(p.depositId) > 0 || typeof p.depositAccountId === "string"
                 ? ("deposit" as const)
                 : ("account" as const),
             depositId:
               p.depositId != null && Number(p.depositId) > 0 ? Number(p.depositId) : null,
+            depositAccountId: typeof p.depositAccountId === "string" ? p.depositAccountId : null,
             accountTitle: typeof p.accountTitle === "string" ? p.accountTitle : undefined,
             amountFx: p.amountFx != null ? Number(p.amountFx) : null,
             currencyCode: typeof p.currencyCode === "string" ? p.currencyCode : null,
             fxRate: p.fxRate != null ? Number(p.fxRate) : null,
           }))
           .filter(
-            (p: { amount: number; accountId: number; financeAccountId: string | null }) =>
-              p.amount > 0 && (p.accountId > 0 || Boolean(p.financeAccountId)),
+            (p: { amount: number; accountId: number; financeAccountId: string | null; depositAccountId: string | null }) =>
+              p.amount > 0 && (p.accountId > 0 || Boolean(p.financeAccountId) || Boolean(p.depositAccountId)),
           )
       : undefined;
     const createdBy =
