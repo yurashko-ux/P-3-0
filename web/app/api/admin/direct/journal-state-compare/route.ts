@@ -13,7 +13,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
   try {
-    return NextResponse.json({ ok: true, ...(await compareDirectWithJournal(60, 0, { apply: true })) });
+    // Після перемикання №111 пише й поля вебхука (стан з історією тощо) — як нічний крон
+    const { isKrescoMaster } = await import("@/lib/kresco-mode");
+    const applyExtended = await isKrescoMaster();
+    return NextResponse.json({ ok: true, ...(await compareDirectWithJournal(60, 0, { apply: true, applyExtended })) });
   } catch (err) {
     console.error("[api/admin/direct/journal-state-compare] Помилка застосування:", err);
     return NextResponse.json(

@@ -89,14 +89,29 @@ export default function KrescoSwitchPage() {
       .then((r) => r.json())
       .then((r) => {
         if (!r.ok) throw new Error(r.error || "Помилка");
-        const differ = Number(r.compared || 0) - Number(r.matched || 0);
+        // Готово, коли кнопці №111 нічого виправляти: дати, відмітки, суми й майстри карток = журнал.
+        // (Розбіжності, які журнал свідомо не чіпає — напр. минула дата назад, — сюди не входять.)
+        const toFix = Number(r.plan?.clients || 0);
+        const byField = (r.plan?.byField || {}) as Record<string, number>;
+        const names: Record<string, string> = {
+          paidServiceDate: "дата запису",
+          paidServiceAttended: "відмітка запису",
+          consultationBookingDate: "дата консультації",
+          consultationAttended: "відмітка консультації",
+          paidServiceTotalCost: "сума",
+          serviceMasterName: "майстер",
+          paidRecordsInHistoryCount: "вогник",
+        };
+        const fields = Object.entries(byField)
+          .map(([k, n]) => `${names[k] || k} ${n}`)
+          .join(", ");
         setDirect((c) => ({
           ...c,
-          status: differ === 0 ? "ok" : "fail",
+          status: toFix === 0 ? "ok" : "fail",
           detail:
-            differ === 0
-              ? `Збіглось ${r.matched} клієнтів`
-              : `Розходиться ${differ} з ${r.compared} клієнтів. Деталі — кнопка №110.`,
+            toFix === 0
+              ? `Картки = журнал (${r.compared} клієнтів)`
+              : `Кнопка №111 виправить ${toFix} з ${r.compared} карток (${fields}). Перед перемиканням — натиснути №111.`,
         }));
       })
       .catch((err) => setDirect((c) => ({ ...c, status: "fail", detail: String(err?.message || err) })));
