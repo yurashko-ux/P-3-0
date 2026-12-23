@@ -57,6 +57,10 @@ export async function GET(req: NextRequest) {
     }
 
     console.log('[cron/update-direct-states] Starting automatic state update...');
+    // Після перемикання на Kresco стани з журналу подій Altegio не ставимо — картку веде журнал Kresco.
+    // Неактивна база (lifecycle) працює як і раніше.
+    const { isKrescoMaster } = await import('@/lib/kresco-mode');
+    const krescoMaster = await isKrescoMaster();
 
     // Отримуємо всіх клієнтів з Direct Manager
     const allClients = await getAllDirectClients();
@@ -126,7 +130,7 @@ export async function GET(req: NextRequest) {
         );
       }
 
-      if (!client.altegioClientId) {
+      if (krescoMaster || !client.altegioClientId) {
         skippedCount++;
         continue;
       }

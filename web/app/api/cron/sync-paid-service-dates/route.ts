@@ -93,6 +93,13 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Після перемикання на Kresco дати й стани карток веде журнал Kresco — зі старих вебхуків Altegio не синхронізуємо
+    const { isKrescoMaster } = await import('@/lib/kresco-mode');
+    if (await isKrescoMaster()) {
+      console.log('[cron/sync-paid-service-dates] Kresco головний — пропускаємо');
+      return NextResponse.json({ ok: true, skipped: 'kresco_master' });
+    }
+
     console.log('[cron/sync-paid-service-dates] Starting automatic paidServiceDate sync...');
 
     // Отримуємо всіх клієнтів з Direct Manager

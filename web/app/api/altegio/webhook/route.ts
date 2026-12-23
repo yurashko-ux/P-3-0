@@ -237,6 +237,14 @@ export async function POST(req: NextRequest) {
     }
 
     // Обробка подій по записах (record)
+    // Після перемикання на Kresco картки Direct пише журнал Kresco; вебхук Altegio їх не чіпає
+    // (інакше відлуння нашого ж дубля в Altegio перезаписувало б картку). Журнал, каса, нагадування — як і раніше.
+    const { isKrescoMaster } = await import('@/lib/kresco-mode');
+    const cardWritesFromAltegioOff = await isKrescoMaster();
+    if (cardWritesFromAltegioOff) {
+      console.log('[altegio/webhook] Kresco головний — картки Direct з вебхука не оновлюємо');
+    }
+
     if (body.resource === 'record') {
       const recordId = body.resource_id; // Це record_id, а не visit_id
       const visitId = body.data?.visit_id || body.resource_id; // Використовуємо data.visit_id якщо є
@@ -471,7 +479,7 @@ export async function POST(req: NextRequest) {
         const recordReceivedAtIso = new Date().toISOString();
 
         // ОБРОБКА КОНСУЛЬТАЦІЙ (consultation-booked, consultation-rescheduled, consultation-no-show, consultation)
-        if (data.client && data.client.id && Array.isArray(data.services) && data.services.length > 0) {
+        if (!cardWritesFromAltegioOff && data.client && data.client.id && Array.isArray(data.services) && data.services.length > 0) {
           try {
             const { getAllDirectClients, saveDirectClient } = await import('@/lib/direct-store');
             const { getMasterByName } = await import('@/lib/direct-masters/store');
@@ -1080,7 +1088,7 @@ export async function POST(req: NextRequest) {
         // ОНОВЛЕННЯ СТАНУ КЛІЄНТА НА ОСНОВІ SERVICES
         // Автоматично оновлюємо стан клієнта на основі послуг у записі
         // Це працює для ВСІХ клієнтів, навіть без custom_fields
-        if (data.client && data.client.id && Array.isArray(data.services) && data.services.length > 0) {
+        if (!cardWritesFromAltegioOff && data.client && data.client.id && Array.isArray(data.services) && data.services.length > 0) {
           try {
             const { getAllDirectClients, saveDirectClient } = await import('@/lib/direct-store');
             const { determineStateFromServices } = await import('@/lib/direct-state-helper');
@@ -1531,7 +1539,7 @@ export async function POST(req: NextRequest) {
 
         // ОБРОБКА КЛІЄНТА З RECORD ПОДІЇ (тільки якщо є custom_fields)
         // Altegio може не надсилати окремі події client.update, тому обробляємо клієнтів тут
-        if (data.client && data.client.id) {
+        if (!cardWritesFromAltegioOff && data.client && data.client.id) {
           try {
             const { getAllDirectClients, getAllDirectStatuses, saveDirectClient } = await import('@/lib/direct-store');
             const { normalizeInstagram } = await import('@/lib/normalize');
@@ -2458,8 +2466,8 @@ export async function POST(req: NextRequest) {
         clientKeys: client ? Object.keys(client) : [],
       });
 
-      // Оновлюємо клієнта в Direct Manager тільки при create/update
-      if (status === 'create' || status === 'update') {
+      // Оновлюємо клієнта в Direct Manager тільки при create/update (після перемикання — ні: картку веде Kresco)
+      if (!cardWritesFromAltegioOff && (status === 'create' || status === 'update')) {
         try {
           const { getAllDirectClients, getAllDirectStatuses, saveDirectClient } = await import('@/lib/direct-store');
           const { normalizeInstagram } = await import('@/lib/normalize');
