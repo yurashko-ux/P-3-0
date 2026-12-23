@@ -1,6 +1,6 @@
 // Нарахування ЗП за місяць з чеків Kresco (не з payroll Altegio).
 // Кожен виконавець рядка отримує повну суму рядка, далі свій % за схемами.
-// Оклад за місяць / фіксована сума / фікс міксу — один раз 1-го числа.
+// Ставка за місяць / фіксована сума / фікс міксу — один раз 1-го числа.
 // Мін. гарантію не нараховуємо.
 
 import { prisma } from "@/lib/prisma";
@@ -79,7 +79,7 @@ function emptyBase(): DayBase {
   return { servicesUah: 0, goodsUah: 0, hairSalesUah: 0, worked: false };
 }
 
-/** Денна клітинка: змінні % і оклад за день. Фікс місяця — лише якщо isMonthStart. */
+/** Денна клітинка: змінні % і ставка за день. Фікс місяця — лише якщо isMonthStart. */
 export function accruePersonDay(input: {
   isMonthStart: boolean;
   schemes: SchemeRow[];

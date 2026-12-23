@@ -65,7 +65,7 @@ function summarizeParams(
   if (!params) return "—";
   const bits: string[] = [];
   const baseMemberId = typeof params.baseMemberId === "string" ? params.baseMemberId : "";
-  if (params.fixedUah != null) bits.push(`оклад ${params.fixedUah} ₴`);
+  if (params.fixedUah != null) bits.push(`ставка ${params.fixedUah} ₴`);
   if (params.fixedAmount != null) bits.push(`фікс. ${params.fixedAmount} ₴`);
   if (params.pctServices != null) {
     bits.push(
@@ -220,26 +220,6 @@ export default function TeamSchemesPage() {
     }
   }
 
-  async function seedTypical() {
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/admin/team/schemes", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ seedTypical: true }),
-      });
-      const json = await res.json();
-      if (!res.ok || !json.ok) throw new Error(json.error || "Не створено");
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Помилка");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const kind = form.kind;
   const memberNames = new Map(members.map((m) => [m.id, m.name]));
   // Майстри першими; якщо в схемі вже обрана людина з іншою роллю — теж показуємо.
@@ -255,9 +235,6 @@ export default function TeamSchemesPage() {
       <div className="flex flex-wrap gap-2">
         <button className="btn btn-sm btn-primary" disabled={busy} onClick={openCreate}>
           Нова схема
-        </button>
-        <button className="btn btn-sm" disabled={busy} onClick={() => void seedTypical()}>
-          Додати типові схеми
         </button>
         <button className="btn btn-sm btn-ghost" disabled={loading} onClick={() => void load()}>
           Оновити
@@ -291,7 +268,7 @@ export default function TeamSchemesPage() {
           </label>
           {(kind === "fixed_month" || kind === "fixed_day" || kind === "mix" || kind === "min_guarantee") && (
             <label className="form-control">
-              <span className="label-text text-xs">Оклад, ₴</span>
+              <span className="label-text text-xs">Ставка, ₴</span>
               <input
                 className="input input-bordered input-sm"
                 value={form.fixedUah}
@@ -427,7 +404,7 @@ export default function TeamSchemesPage() {
         ))}
       </div>
       {!loading && schemes.length === 0 && (
-        <p className="text-sm text-gray-500">Немає схем. Додайте типові або створіть нову.</p>
+        <p className="text-sm text-gray-500">Немає схем. Створіть нову.</p>
       )}
     </main>
   );

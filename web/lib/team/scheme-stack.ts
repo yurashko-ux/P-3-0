@@ -20,7 +20,7 @@ export type SchemeComponent =
   | "pct_goods";
 
 export const SCHEME_COMPONENT_LABELS: Record<SchemeComponent, string> = {
-  fixed_month: "оклад за місяць",
+  fixed_month: "ставка за місяць",
   fixed_day: "ставка за день",
   fixed_amount: "фіксована сума",
   pct_services: "% від послуг",
@@ -41,7 +41,7 @@ export type SchemeCollision = {
   schemes: Array<{ id: string; title: string }>;
 };
 
-/** З яких баз складається тип схеми. Мікс = оклад + % послуг. */
+/** З яких баз складається тип схеми. Мікс = ставка + % послуг. */
 export function componentsOfKind(kind: string): SchemeComponent[] {
   switch (kind as TeamPayKind) {
     case "fixed_month":

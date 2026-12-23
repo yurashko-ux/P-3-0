@@ -67,7 +67,7 @@ export function calculatePayAccrual(scheme: PaySchemeLike, bases: PayPeriodBases
   switch (kind) {
     case "fixed_month": {
       const fixed = num(params, "fixedUah");
-      return { amountUah: fixed, breakdown: `оклад ${fixed} ₴` };
+      return { amountUah: fixed, breakdown: `ставка ${fixed} ₴` };
     }
     case "fixed_day": {
       const fixed = num(params, "fixedUah");
@@ -111,7 +111,7 @@ export function calculatePayAccrual(scheme: PaySchemeLike, bases: PayPeriodBases
       const amount = fixed + fromPct;
       return {
         amountUah: amount,
-        breakdown: `оклад ${fixed} ₴ + ${pct}% послуг (= ${fromPct} ₴)`,
+        breakdown: `ставка ${fixed} ₴ + ${pct}% послуг (= ${fromPct} ₴)`,
       };
     }
     case "min_guarantee": {
@@ -123,7 +123,7 @@ export function calculatePayAccrual(scheme: PaySchemeLike, bases: PayPeriodBases
       const amount = Math.max(raw, minUah);
       return {
         amountUah: amount,
-        breakdown: `max(оклад ${fixed} + ${pct}% послуг = ${raw} ₴, мін. ${minUah} ₴)`,
+        breakdown: `max(ставка ${fixed} + ${pct}% послуг = ${raw} ₴, мін. ${minUah} ₴)`,
       };
     }
     default:

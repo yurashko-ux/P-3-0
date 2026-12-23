@@ -99,7 +99,7 @@ export default function TeamPayrollPage() {
         )}
       </div>
       <p className="text-xs text-gray-600 bg-white border rounded-xl px-3 py-2">
-        Сума дня з закритих чеків Kresco. Кожен, хто на рядку, бере повну суму, далі свій відсоток. Оклад за місяць
+        Сума дня з закритих чеків Kresco. Кожен, хто на рядку, бере повну суму, далі свій відсоток. Ставка за місяць
         стоїть 1-го числа. Наростаючий підсумок обнуляється з новим місяцем.
       </p>
       {error && <div className="alert alert-error text-sm py-2">{error}</div>}
