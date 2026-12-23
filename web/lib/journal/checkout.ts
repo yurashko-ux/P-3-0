@@ -622,7 +622,9 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
     const pushed = await pushAppointmentToAltegio(appointment.id);
     appointment = (await loadAppointment())!;
     if (!(appointment.altegioRecordId && appointment.altegioRecordId > 0)) {
-      mirrorIssue = pushed.error || "запису немає в Altegio";
+      // Працівник лише в Kresco (після перемикання): запису в Altegio немає свідомо
+      const krescoOnlyStaff = !(Number(appointment.altegioStaffId) > 0) && Boolean(appointment.teamMemberId);
+      mirrorIssue = pushed.error || (krescoOnlyStaff ? "працівник без номера Altegio" : "запису немає в Altegio");
     }
   }
 

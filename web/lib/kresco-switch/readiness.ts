@@ -69,7 +69,16 @@ async function checkPendingMirrors(): Promise<ReadinessCheck> {
     ],
   };
   const [appointments, checkouts, documents, ledger, warehouse] = await Promise.all([
-    prisma.salonAppointment.count({ where: pendingWhere }),
+    // Записи: дубль не пройшов, не видалено в Altegio, або проведено лише в Kresco
+    // (позначка «не продубльовано» зі статусом synced — працівник без номера Altegio)
+    prisma.salonAppointment.count({
+      where: {
+        OR: [
+          ...pendingWhere.OR,
+          { status: "synced", syncError: { startsWith: ALTEGIO_MIRROR_PENDING } },
+        ],
+      },
+    }),
     prisma.salonCheckout.count({ where: { status: "sync_error", syncError: { startsWith: ALTEGIO_MIRROR_PENDING } } }),
     prisma.financeDocument.count({ where: { syncStatus: "error", status: { not: "void" } } }),
     prisma.clientDepositLedgerEntry.count({ where: { syncStatus: "sync_error" } }),
