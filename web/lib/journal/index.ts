@@ -454,6 +454,8 @@ export async function upsertSalonAppointmentFromAltegio(
 
 /** Позначка запису, проведеного лише в Kresco (немає дубля в Altegio — свідомо, не помилка). */
 const ALTEGIO_NOT_MIRRORED = "Altegio: не продубльовано — ";
+/** Причина: клієнта без телефону й номера Altegio в Altegio не створити (лише після перемикання). */
+const CLIENT_WITHOUT_PHONE_REASON = "клієнт без телефону і номера Altegio";
 
 /** Ключ працівника за його id Kresco — для всіх людей Команди (з номером Altegio ключ = номер). */
 async function teamMemberStaffKeyMap(): Promise<Map<string, string>> {
@@ -764,8 +766,8 @@ async function loadWriteContext(input: KrescoAppointmentInput, opts?: { isCreate
     );
   }
   // Працівник без номера Altegio (лише після перемикання): запис лише в Kresco
-  const notMirroredReason = altegioStaffId > 0 ? null : "працівник без номера Altegio";
-  const writeAltegio = !notMirroredReason && (await shouldMirrorJournalAppointmentToAltegio({ isConsultation }));
+  let notMirroredReason: string | null = altegioStaffId > 0 ? null : "працівник без номера Altegio";
+  let writeAltegio = !notMirroredReason && (await shouldMirrorJournalAppointmentToAltegio({ isConsultation }));
   // Час поза зміною працівника: Altegio відповідає 409 «time is not available».
   // Перевіряємо за графіком Kresco до створення запису, щоб дати зрозуміле повідомлення.
   if (opts?.isCreate && writeAltegio) {
@@ -776,10 +778,19 @@ async function loadWriteContext(input: KrescoAppointmentInput, opts?: { isCreate
     try {
       client = await ensureDirectClientLinkedToAltegio(client);
     } catch (err) {
-      // Немає телефону — це помилка вводу. Збій самого Altegio роботу в Kresco не блокує.
-      if (!String(client.phone || "").trim()) throw err;
-      clientLinkError = err instanceof Error ? err.message : String(err);
-      console.warn(`[journal] Клієнта ${client.id} не вдалося привʼязати до Altegio:`, clientLinkError);
+      // Немає телефону: до перемикання — помилка вводу (клієнта в Altegio не створити).
+      // Після перемикання (Kresco головний) запис зберігаємо лише в Kresco з позначкою «не продубльовано».
+      // Збій самого Altegio роботу в Kresco не блокує.
+      if (!String(client.phone || "").trim()) {
+        const { isKrescoMaster } = await import("@/lib/kresco-mode");
+        if (!(await isKrescoMaster())) throw err;
+        notMirroredReason = CLIENT_WITHOUT_PHONE_REASON;
+        writeAltegio = false;
+        console.warn(`[journal] Клієнт ${client.id} без телефону і номера Altegio — запис лише в Kresco`);
+      } else {
+        clientLinkError = err instanceof Error ? err.message : String(err);
+        console.warn(`[journal] Клієнта ${client.id} не вдалося привʼязати до Altegio:`, clientLinkError);
+      }
     }
   }
 
@@ -1256,6 +1267,17 @@ export async function pushAppointmentToAltegio(
         ? await prisma.directClient.findUnique({ where: { id: appt.directClientId } })
         : null;
       if (!client) throw new Error("у записі немає клієнта Direct");
+      // Після перемикання клієнт без номера Altegio і без телефону: в Altegio його не створити — позначка, не помилка
+      if (!(Number(client.altegioClientId) > 0) && !String(client.phone || "").trim() && recordId <= 0) {
+        const { isKrescoMaster } = await import("@/lib/kresco-mode");
+        if (await isKrescoMaster()) {
+          await prisma.salonAppointment.update({
+            where: { id: appt.id },
+            data: { status: "synced", syncError: `${ALTEGIO_NOT_MIRRORED}${CLIENT_WITHOUT_PHONE_REASON}` },
+          });
+          return { ok: true, error: null };
+        }
+      }
       clientId = Number((await ensureDirectClientLinkedToAltegio(client)).altegioClientId) || 0;
     }
     const payload = {

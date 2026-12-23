@@ -622,9 +622,13 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
     const pushed = await pushAppointmentToAltegio(appointment.id);
     appointment = (await loadAppointment())!;
     if (!(appointment.altegioRecordId && appointment.altegioRecordId > 0)) {
-      // Працівник лише в Kresco (після перемикання): запису в Altegio немає свідомо
-      const krescoOnlyStaff = !(Number(appointment.altegioStaffId) > 0) && Boolean(appointment.teamMemberId);
-      mirrorIssue = pushed.error || (krescoOnlyStaff ? "працівник без номера Altegio" : "запису немає в Altegio");
+      // Запис свідомо лише в Kresco (після перемикання: працівник без номера Altegio, клієнт без телефону) —
+      // беремо причину з його позначки «не продубльовано»
+      const ownReason =
+        appointment.status === "synced" && String(appointment.syncError || "").startsWith(ALTEGIO_MIRROR_PENDING)
+          ? String(appointment.syncError).slice(ALTEGIO_MIRROR_PENDING.length)
+          : null;
+      mirrorIssue = pushed.error || ownReason || "запису немає в Altegio";
     }
   }
 
