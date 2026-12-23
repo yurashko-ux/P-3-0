@@ -444,7 +444,12 @@ export async function refreshDirectCardAfterJournalChange(appointmentId: string,
 }
 
 /** Два запити до БД на весь запуск. Лише читання. */
-export async function compareDirectWithJournal(days: number, sampleLimit = 40, options?: { apply?: boolean }) {
+export async function compareDirectWithJournal(
+  days: number,
+  sampleLimit = 40,
+  /** applyExtended — разом з датами/сумами записати й поля вебхука (стан з історією тощо). Лише після перемикання. */
+  options?: { apply?: boolean; applyExtended?: boolean },
+) {
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
   const appointments = await prisma.salonAppointment.findMany({
     where: { datetime: { gte: since }, status: { not: "deleted" }, directClientId: { not: null } },
@@ -541,6 +546,16 @@ export async function compareDirectWithJournal(days: number, sampleLimit = 40, o
     const detail = deriveDirectDetailsFromJournal(byClient.get(client.id) ?? []);
     const changes = planCardChanges(client, journal, detail);
     const ext = planExtendedCardChanges(client as ExtendedCard, byClient.get(client.id) ?? [], journal);
+    if (options?.applyExtended) {
+      const taken = new Set(changes.map((c) => c.field));
+      const extra = ext.filter((c) => !taken.has(c.field));
+      if (extra.length > 0) {
+        const existing = toApply.find((t) => t.id === client.id);
+        if (existing) existing.changes.push(...extra);
+        else if (changes.length === 0) toApply.push({ id: client.id, updatedAt: client.updatedAt, changes: [...extra] });
+        else changes.push(...extra);
+      }
+    }
     if (ext.length > 0) {
       extended.clients += 1;
       for (const change of ext) {
@@ -633,6 +648,11 @@ export async function compareDirectWithJournal(days: number, sampleLimit = 40, o
       // Попередні значення в логах: за ними зміну можна відкотити.
       console.log("[direct-journal-state] Оновлення картки з журналу", item.id, JSON.stringify(item.changes));
       await prisma.directClient.update({ where: { id: item.id }, data });
+      const stateChange = item.changes.find((c) => c.field === "state");
+      if (stateChange) {
+        const { logStateChange } = await import("@/lib/direct-state-log");
+        await logStateChange(item.id, String(stateChange.to), (stateChange.from as string | null) ?? null, "journal-nightly");
+      }
       applied += 1;
     }
   }

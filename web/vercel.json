@@ -64,6 +64,10 @@
       "schedule": "40 * * * *"
     },
     {
+      "path": "/api/cron/sync-direct-cards-from-journal",
+      "schedule": "0 3 * * *"
+    },
+    {
       "path": "/api/cron/direct-active-base-snapshot",
       "schedule": "30 3 * * *"
     },
