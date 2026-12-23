@@ -2133,3 +2133,146 @@ export async function createManualAltegioFinanceDocument(params: {
   );
   return { source };
 }
+
+// ─── Дубль документів Kresco в Altegio (лише в режимі «Kresco головний») ───
+
+/** expense_id статті Altegio за назвою (кеш статей Kresco). null — такої статті в Altegio немає. */
+export async function findAltegioExpenseIdByTitle(titles: string[]): Promise<number | null> {
+  const companyId = resolveCompanyId();
+  const normalized = [...new Set(titles.map((t) => normalizePaymentPurposeTitle(t)).filter(Boolean))];
+  if (normalized.length === 0) return null;
+  const row = await (prisma as any).altegioPaymentPurpose.findFirst({
+    where: { companyId, normalizedTitle: { in: normalized }, externalId: { not: null }, isActive: true },
+    select: { externalId: true },
+  });
+  const id = toInt(row?.externalId);
+  return id && id > 0 ? id : null;
+}
+
+/** Прихід або розхід на один рахунок Altegio. Сума завжди додатна, як у розходах зі зведення банку. */
+export async function createAltegioFinanceOperation(params: {
+  accountId: number;
+  accountTitle: string | null;
+  expenseId: number;
+  purposeTitle: string;
+  direction: "in" | "out";
+  amount: number;
+  date: Date;
+  comment: string | null;
+}): Promise<CreatedAltegioFinanceTransaction> {
+  const companyId = resolveCompanyId();
+  const amount = Math.abs(params.amount);
+  const raw = await createAltegioFinanceTransactionRaw({
+    companyId,
+    purposeTitle: params.purposeTitle,
+    payload: {
+      expense_id: params.expenseId,
+      account_id: params.accountId,
+      amount,
+      date: altegioKyivDateTime(params.date),
+      ...(params.comment ? { comment: params.comment } : {}),
+    },
+  });
+  const transaction = await upsertCreatedFinanceTransaction({
+    companyId,
+    raw,
+    fallback: {
+      accountId: String(params.accountId),
+      accountTitle: params.accountTitle,
+      amount: params.direction === "out" ? -amount : amount,
+      date: params.date,
+      direction: params.direction,
+      expenseId: params.expenseId,
+      purposeTitle: params.purposeTitle,
+      comment: params.comment,
+    },
+  });
+  await recalculateAltegioFinanceTransactionBalances({ companyId, accountIds: [String(params.accountId)] }).catch(
+    (error) => console.warn("[altegio/finance-create] Не вдалося оновити залишок після дубля Kresco", error),
+  );
+  return transaction;
+}
+
+/** Переміщення: пара «Переміщення» (−) і «Переміщення +» (+). Якщо друга нога не вдалась — перша видаляється. */
+export async function createAltegioTransferOperation(params: {
+  sourceAccountId: number;
+  sourceAccountTitle: string | null;
+  targetAccountId: number;
+  targetAccountTitle: string | null;
+  amount: number;
+  date: Date;
+  sourceComment: string | null;
+  targetComment: string | null;
+}): Promise<{ source: CreatedAltegioFinanceTransaction; target: CreatedAltegioFinanceTransaction }> {
+  const companyId = resolveCompanyId();
+  const outExpenseId =
+    (await resolveTransferLegExpenseId(companyId, TRANSFER_OUT_PURPOSE_TITLES, "out")) ?? TRANSFER_OUT_EXPENSE_ID_FALLBACK;
+  const inExpenseId =
+    (await resolveTransferLegExpenseId(companyId, TRANSFER_IN_PURPOSE_TITLES, "in")) ?? TRANSFER_IN_EXPENSE_ID_FALLBACK;
+  const amount = Math.abs(params.amount);
+
+  const leg = async (accountId: number, accountTitle: string | null, sign: 1 | -1, comment: string | null) => {
+    const expenseId = sign > 0 ? inExpenseId : outExpenseId;
+    const purposeTitle = sign > 0 ? TRANSFER_IN_PURPOSE_TITLES[0] : TRANSFER_OUT_PURPOSE_TITLES[0];
+    const direction = sign > 0 ? "in" : "transfer";
+    const raw = await createAltegioFinanceTransactionRaw({
+      companyId,
+      purposeTitle,
+      payload: {
+        expense_id: expenseId,
+        account_id: accountId,
+        amount: sign * amount,
+        date: altegioKyivDateTime(params.date),
+        ...(comment ? { comment } : {}),
+      },
+    });
+    const transaction = await upsertCreatedFinanceTransaction({
+      companyId,
+      raw,
+      fallback: {
+        accountId: String(accountId),
+        accountTitle,
+        amount: sign * amount,
+        date: params.date,
+        direction,
+        expenseId,
+        purposeTitle,
+        comment,
+      },
+    });
+    // Altegio інколи повертає модуль суми — зберігаємо надісланий знак.
+    const signedKop = BigInt(Math.round(sign * amount * 100));
+    if (BigInt(transaction.amountKopiykas) !== signedKop) {
+      await (prisma as any).altegioFinanceTransaction.update({
+        where: { id: transaction.id },
+        data: { amountKopiykas: signedKop, direction },
+      });
+      return { ...transaction, amountKopiykas: signedKop, direction };
+    }
+    return transaction;
+  };
+
+  const source = await leg(params.sourceAccountId, params.sourceAccountTitle, -1, params.sourceComment);
+  let target: CreatedAltegioFinanceTransaction;
+  try {
+    target = await leg(params.targetAccountId, params.targetAccountTitle, 1, params.targetComment);
+  } catch (error) {
+    await deleteAltegioFinanceOperation(source.altegioId).catch(() => null);
+    throw error;
+  }
+  await recalculateAltegioFinanceTransactionBalances({
+    companyId,
+    accountIds: [String(params.sourceAccountId), String(params.targetAccountId)],
+  }).catch((error) => console.warn("[altegio/finance-create] Не вдалося оновити залишки після переміщення Kresco", error));
+  return { source, target };
+}
+
+/** Видалити операцію в Altegio і позначити локальну копію видаленою. */
+export async function deleteAltegioFinanceOperation(altegioId: number): Promise<void> {
+  const companyId = resolveCompanyId();
+  await deleteAltegioFinanceTransactionRaw({ companyId, altegioId });
+  await (prisma as any).altegioFinanceTransaction
+    .updateMany({ where: { companyId, altegioId }, data: { deletedInAltegio: true, syncedAt: new Date() } })
+    .catch(() => null);
+  console.log(`[altegio/finance-create] Видалено операцію Altegio #${altegioId}`);
+}

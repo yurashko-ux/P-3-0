@@ -382,14 +382,15 @@ export default function CashBalancesPage() {
             <span className="text-[10px] font-medium text-red-700">без постачальника: {supplierDebt.unassignedPayments.length}</span>
           ) : null}
         </button>
-        {/* Плитка «+ Рахунок»: картка доходу, розходу чи переміщення */}
+        {/* Плитка «+ Платіж»: картка доходу, розходу чи переміщення */}
         <button
           type="button"
           className={tileButtonClass}
           style={{ background: "#e3edf9" }}
+          title="Створити платіж: дохід, розхід або переміщення"
           onClick={() => setDocumentType("expense")}
         >
-          <span className="text-sm font-semibold text-gray-800">+ Рахунок</span>
+          <span className="text-sm font-semibold text-gray-800">+ Платіж</span>
         </button>
       </div>
       {/* Каса разом із ФОП — одна таблиця по днях з однією сумою дня; лише ФОП-и — кожен своєю таблицею */}

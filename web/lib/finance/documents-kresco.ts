@@ -1,4 +1,5 @@
 // Фінансові документи Kresco. Ручні прихід/розхід/переміщення лишаються лише тут, в Altegio не йдуть.
+// Після перемикання на Kresco (режим «Kresco головний») документ дублюється в Altegio — documents-altegio-mirror.
 
 import { prisma } from "@/lib/prisma";
 import { kyivCalendarTodayYmd, kyivYmdFromDateTimeInput } from "@/lib/direct-kyiv-today";
@@ -217,8 +218,14 @@ export async function createFinanceDocument(input: CreateFinanceDocumentInput) {
     },
   });
 
-  console.log(`[finance/documents] ${type} ${amount} ${currency} (${amountUah} грн) doc=${doc.id} лише Kresco`);
-  return doc;
+  // Режим «Altegio головний» — як і раніше, лише Kresco. «Kresco головний» — дубль в Altegio.
+  const { mirrorFinanceDocumentToAltegio } = await import("@/lib/finance/documents-altegio-mirror");
+  const mirror = await mirrorFinanceDocumentToAltegio(doc.id);
+  if (!mirror.mirrored && !mirror.error) {
+    console.log(`[finance/documents] ${type} ${amount} ${currency} (${amountUah} грн) doc=${doc.id} лише Kresco`);
+    return doc;
+  }
+  return prisma.financeDocument.findUniqueOrThrow({ where: { id: doc.id } });
 }
 
 /** Нова стаття доходу чи витрати лише в Креско. Та сама назва повертає наявну статтю. */

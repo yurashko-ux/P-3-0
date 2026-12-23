@@ -157,7 +157,7 @@ function occurredAtFromDate(day: string): string | null {
   return new Date(`${day}T12:00`).toISOString();
 }
 
-/** Ручний прихід / розхід / переміщення. Документ живе лише в Креско, в Altegio не йде. */
+/** Ручний прихід / розхід / переміщення. До перемикання на Kresco документ лише в Креско, після — дублюється в Altegio. */
 export function CashDocumentModal({
   type: initialType,
   onClose,
@@ -604,7 +604,7 @@ export function CashDocumentModal({
             <span className={labelClass}>Коментар</span>
             <input className={purposeInputClass} value={comment} onChange={(e) => setComment(e.target.value)} />
           </div>
-          <p className="text-[10px] text-gray-500">Документ запишеться лише в Креско. В Альтеджіо він не потрапить.</p>
+          <p className="text-[10px] text-gray-500">До перемикання на Креско документ лишається лише в Креско, в Альтеджіо не потрапляє.</p>
           <div className="flex justify-end gap-2 pt-1">
             <button
               type="button"

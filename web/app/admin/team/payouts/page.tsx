@@ -163,7 +163,7 @@ export default function TeamPayoutsPage() {
     const account = data?.accounts.find((a) => String(a.id) === form.accountId);
     const what =
       form.kind === "payout"
-        ? `Виплатити ${person.name} ${formatUah(amount)} ₴ з «${account?.title || "?"}» (${formatDay(form.kyivDay)})?\n\nУ Касі Kresco з'явиться розхід «Зарплата співробітникам». В Altegio він не піде.`
+        ? `Виплатити ${person.name} ${formatUah(amount)} ₴ з «${account?.title || "?"}» (${formatDay(form.kyivDay)})?\n\nУ Касі Kresco з'явиться розхід «Зарплата співробітникам».`
         : form.kind === "opening"
           ? `Залишок на старт для ${person.name}: ${formatUah(amount)} ₴? Попередній залишок на старт буде замінено.`
           : `${KIND_LABEL[form.kind]} ${person.name}: ${formatUah(amount)} ₴ (${formatDay(form.kyivDay)})?`;
@@ -327,8 +327,8 @@ export default function TeamPayoutsPage() {
           </div>
           {form.kind === "payout" && (
             <p className="text-xs text-amber-700">
-              Виплата звідси створює розхід лише в Kresco. Якщо ви вже внесли її в Altegio або це переказ з банку —
-              не створюйте ще раз, а прив'яжіть нижче.
+              Виплата звідси створює розхід у Касі Kresco (до перемикання на Kresco — лише в Kresco, після — і в Altegio).
+              Якщо ви вже внесли її в Altegio або це переказ з банку — не створюйте ще раз, а прив'яжіть нижче.
             </p>
           )}
         </section>

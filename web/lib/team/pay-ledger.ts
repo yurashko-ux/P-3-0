@@ -351,7 +351,8 @@ export async function createPayEntry(
       return entry;
     } catch (err) {
       // Без запису розрахунків документ лишився б «нічиїм» — скасовуємо його.
-      await prisma.financeDocument.update({ where: { id: doc.id }, data: { status: "void" } }).catch(() => undefined);
+      const { voidFinanceDocument } = await import("@/lib/finance/documents-altegio-mirror");
+      await voidFinanceDocument(doc.id, actor.name).catch(() => undefined);
       throw err;
     }
   }
@@ -447,9 +448,11 @@ export async function voidPayEntry(entryId: unknown, actor: PayActor) {
   if (!entry || entry.voidedAt) throw new Error("Запис не знайдено");
 
   if (entry.ownsDocument && entry.financeDocumentId) {
-    await prisma.financeDocument.update({ where: { id: entry.financeDocumentId }, data: { status: "void" } });
-    await prisma.teamPayEntry.update({
-      where: { id: entry.id },
+    // Скасовує розхід Каси (і його дубль в Altegio, якщо він є) разом із цим записом.
+    const { voidFinanceDocument } = await import("@/lib/finance/documents-altegio-mirror");
+    await voidFinanceDocument(entry.financeDocumentId, actor.name);
+    await prisma.teamPayEntry.updateMany({
+      where: { id: entry.id, voidedAt: null },
       data: { voidedAt: new Date(), voidedByName: actor.name },
     });
   } else {

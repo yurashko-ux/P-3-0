@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { CashDocumentModal } from "./cash/CashDocumentModal";
 
 type DocRow = {
   id: string;
@@ -8,6 +9,7 @@ type DocRow = {
   status: string;
   syncStatus: string;
   syncError: string | null;
+  source?: string;
   title: string | null;
   amountUah: number;
   currency: string;
@@ -59,13 +61,46 @@ export default function FinanceDocumentsPage() {
     void load();
   }, [load]);
 
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const act = useCallback(
+    async (d: DocRow, action: "void" | "retry") => {
+      if (action === "void") {
+        const altegio = d.altegioTransactionId ? " Операцію в Альтеджіо теж буде видалено." : "";
+        if (!window.confirm(`Скасувати документ ${TYPE_LABEL[d.type] || d.type} на ${money(d.amountUah)} грн?${altegio}`)) return;
+      }
+      setBusyId(d.id);
+      setError(null);
+      try {
+        const res = await fetch(`/api/admin/finance/documents/${d.id}`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.ok) throw new Error(json.error || "Помилка");
+        await load();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Помилка");
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [load],
+  );
+
   return (
     <main className="p-3 space-y-3 max-w-6xl">
       <div className="flex flex-wrap items-center gap-2">
         <p className="text-xs text-gray-600">
-          Журнал ручних документів. Створюються вони в розділі Каса й лишаються лише в Креско, в Альтеджіо не йдуть.
+          Журнал ручних документів. Створюються кнопкою «+ Платіж» тут або в розділі Каса. До перемикання на Креско лишаються лише в Креско;
+          після перемикання кожен документ дублюється в Альтеджіо.
         </p>
-        <button type="button" className="btn btn-sm btn-ghost ml-auto" onClick={() => void load()} disabled={loading}>
+        <button type="button" className="btn btn-sm btn-neutral ml-auto" onClick={() => setCreateOpen(true)}>
+          + Платіж
+        </button>
+        <button type="button" className="btn btn-sm btn-ghost" onClick={() => void load()} disabled={loading}>
           Оновити
         </button>
       </div>
@@ -87,6 +122,7 @@ export default function FinanceDocumentsPage() {
                 <th>Стаття</th>
                 <th>Статус</th>
                 <th>Altegio</th>
+                <th />
               </tr>
             </thead>
             <tbody>
@@ -121,11 +157,47 @@ export default function FinanceDocumentsPage() {
                     {d.altegioTransactionId ?? "—"}
                     {d.altegioCounterTransactionId ? ` / ${d.altegioCounterTransactionId}` : ""}
                   </td>
+                  <td className="text-xs whitespace-nowrap">
+                    {d.status === "void" ? (
+                      <span className="text-gray-400">скасовано</span>
+                    ) : (d.source ?? "kresco") === "kresco" ? (
+                      <span className="flex gap-1">
+                        {d.syncStatus === "error" && (
+                          <button
+                            type="button"
+                            className="btn btn-xs"
+                            disabled={busyId === d.id}
+                            onClick={() => void act(d, "retry")}
+                          >
+                            Повторити в Altegio
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-xs btn-ghost text-red-600"
+                          disabled={busyId === d.id}
+                          onClick={() => void act(d, "void")}
+                        >
+                          Скасувати
+                        </button>
+                      </span>
+                    ) : null}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+      )}
+      {createOpen && (
+        <CashDocumentModal
+          type="expense"
+          onClose={() => setCreateOpen(false)}
+          onSaved={() => {
+            setCreateOpen(false);
+            void load();
+          }}
+        />
       )}
     </main>
   );

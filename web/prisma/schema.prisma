@@ -2468,3 +2468,14 @@ model WhatsAppMessage {
   @@index([createdAt])
   @@map("whatsapp_messages")
 }
+
+/// Налаштування застосунку (ключ → значення). Напр. kresco_mode: перемикач переходу з Altegio на Kresco.
+model AppSetting {
+  key           String   @id
+  value         Json
+  updatedByName String?
+  updatedAt     DateTime @updatedAt
+  createdAt     DateTime @default(now())
+
+  @@map("app_settings")
+}
