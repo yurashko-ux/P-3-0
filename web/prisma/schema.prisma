@@ -574,6 +574,8 @@ model SalonAppointmentGoodLine {
   altegioGoodId Int?
   /// JSON-масив altegioStaffId продавців цього рядка (opt-out від команди запису)
   staffIdsJson  String?
+  /// JSON-масив id працівників Kresco (TeamMember) продавців рядка. Тригер БД заповнює зі staffIdsJson.
+  teamMemberIdsJson String?
 
   appointment SalonAppointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
   product     WarehouseProduct @relation(fields: [productId], references: [id], onDelete: Restrict)

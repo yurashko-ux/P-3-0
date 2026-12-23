@@ -12,10 +12,17 @@ import {
 import { altegioFetch } from "@/lib/altegio/client";
 import { pickAltegioClientSnapshot, pickAltegioRecordDateTime, pickAltegioSeanceLength } from "@/lib/altegio/records";
 import { ensureSalonServiceFromLine, resolveAltegioServiceIdForWrite } from "./services";
-import { listJournalStaff, hasAssignedPosition } from "./staff";
+import {
+  listJournalStaff,
+  hasAssignedPosition,
+  findJournalStaffByKey,
+  staffColumnsFromKeys,
+  type JournalStaff,
+} from "./staff";
+import { lineStaffKeys, normalizeStaffKeys, parseStaffKey, staffKeyOf } from "./staff-key";
 import { resolveJournalCompanyId } from "./company-id";
 import { appendAppointmentChangeLog } from "./change-log";
-import { replaceAppointmentGoods, replaceAppointmentParticipants } from "./participants";
+import { participantStaffKey, replaceAppointmentGoods, replaceAppointmentParticipants } from "./participants";
 import { linePayable, serializeStaffIds } from "./line-staff";
 import {
   isConsultationServiceKind,
@@ -445,7 +452,48 @@ export async function upsertSalonAppointmentFromAltegio(
   return appointment;
 }
 
+/** Позначка запису, проведеного лише в Kresco (немає дубля в Altegio — свідомо, не помилка). */
+const ALTEGIO_NOT_MIRRORED = "Altegio: не продубльовано — ";
+
+/** Ключ працівника за його id Kresco — для всіх людей Команди (з номером Altegio ключ = номер). */
+async function teamMemberStaffKeyMap(): Promise<Map<string, string>> {
+  const rows = await prisma.teamMember.findMany({ select: { id: true, altegioStaffId: true } });
+  return new Map(rows.map((r) => [r.id, staffKeyOf({ altegioStaffId: r.altegioStaffId, teamMemberId: r.id })]));
+}
+
+/**
+ * Ключі працівників у відповіді журналу: staffKey запису й учасників, staffKeys рядків послуг і товарів.
+ * Для наявних майстрів ключ = номер Altegio рядком — сторінка бачить те саме, що й раніше.
+ */
+function withStaffKeys<
+  T extends {
+    altegioStaffId: number | null;
+    teamMemberId: string | null;
+    participants?: Array<{ altegioStaffId: number | null; teamMemberId: string | null }>;
+    lines?: Array<{ staffIdsJson: string | null; teamMemberIdsJson: string | null }>;
+    goodLines?: Array<{ staffIdsJson: string | null; teamMemberIdsJson: string | null }>;
+  },
+>(row: T, keyByTeamMember: Map<string, string>) {
+  return {
+    ...row,
+    staffKey: staffKeyOf(row),
+    participants: (row.participants || []).map((p) => ({ ...p, staffKey: staffKeyOf(p) })),
+    lines: (row.lines || []).map((l) => ({ ...l, staffKeys: lineStaffKeys(l, keyByTeamMember) })),
+    goodLines: (row.goodLines || []).map((g) => ({ ...g, staffKeys: lineStaffKeys(g, keyByTeamMember) })),
+  } as T & {
+    staffKey: string;
+    participants: Array<NonNullable<T["participants"]>[number] & { staffKey: string }>;
+    lines: Array<NonNullable<T["lines"]>[number] & { staffKeys: string[] }>;
+    goodLines: Array<NonNullable<T["goodLines"]>[number] & { staffKeys: string[] }>;
+  };
+}
+
 export async function listAppointmentsForDay(kyivDay: string) {
+  const [rows, keyByTeamMember] = await Promise.all([listAppointmentRowsForDay(kyivDay), teamMemberStaffKeyMap()]);
+  return rows.map((row) => withStaffKeys(row, keyByTeamMember));
+}
+
+async function listAppointmentRowsForDay(kyivDay: string) {
   return prisma.salonAppointment.findMany({
     where: { kyivDay, status: { not: "deleted" } },
     include: {
@@ -495,10 +543,12 @@ const appointmentWriteInclude = {
 } as const;
 
 export async function getSalonAppointment(id: string) {
-  return prisma.salonAppointment.findUnique({
+  const row = await prisma.salonAppointment.findUnique({
     where: { id },
     include: appointmentWriteInclude,
   });
+  if (!row) return row;
+  return withStaffKeys(row, await teamMemberStaffKeyMap());
 }
 
 function snapshotFromDirectClient(client: {
@@ -522,7 +572,8 @@ export type KrescoServiceLineInput = {
   discountPercent?: number;
   /** Підсумкова сума; якщо не передано — рахуємо з firstCost/amount/discount */
   cost?: number;
-  staffIds?: number[];
+  /** Ключі виконавців: номери Altegio або "tm:<id Kresco>" (старий формат — числа) */
+  staffIds?: Array<number | string>;
 };
 
 export type KrescoAppointmentInput = {
@@ -538,7 +589,10 @@ export type KrescoAppointmentInput = {
   serviceLines?: KrescoServiceLineInput[];
   /** Учасники команди запису; max 5 */
   participants?: Array<{
-    altegioStaffId: number;
+    altegioStaffId?: number | null;
+    teamMemberId?: string | null;
+    /** Ключ працівника: номер Altegio рядком або "tm:<id Kresco>" */
+    staffKey?: string | null;
     staffName?: string | null;
     role?: string | null;
     isPrimary?: boolean;
@@ -550,7 +604,7 @@ export type KrescoAppointmentInput = {
     quantity?: number;
     salePrice?: number;
     altegioGoodId?: number | null;
-    staffIds?: number[];
+    staffIds?: Array<number | string>;
   }>;
   actor?: string | null;
 };
@@ -649,30 +703,33 @@ async function loadWriteContext(input: KrescoAppointmentInput, opts?: { isCreate
   let client = await prisma.directClient.findUnique({ where: { id: input.directClientId } });
   if (!client) throw new Error("Клієнта Direct не знайдено");
 
-  const staffList = await listJournalStaff();
-  let altegioStaffId = 0;
+  const staffList = await listJournalStaff({ withKrescoOnly: true });
   let staffName = "";
   let directMasterId: string | null = null;
+  let staff: JournalStaff | undefined;
 
-  const numericId = Number(input.masterId);
-  if (Number.isFinite(numericId) && numericId > 0 && !String(input.masterId).includes("-")) {
-    altegioStaffId = numericId;
+  // masterId: ключ працівника (номер Altegio або "tm:<id Kresco>") або старий id DirectMaster
+  const masterRef = parseStaffKey(input.masterId);
+  if (masterRef.altegioStaffId || masterRef.teamMemberId) {
+    staff = findJournalStaffByKey(staffList, input.masterId);
   } else if (input.masterId) {
     const master = await prisma.directMaster.findUnique({ where: { id: input.masterId } });
     if (!master) throw new Error("Працівника не знайдено");
     if (!(master.altegioStaffId && master.altegioStaffId > 0)) {
       throw new Error(`У «${master.name}» немає id Altegio`);
     }
-    altegioStaffId = master.altegioStaffId;
     staffName = master.name;
     directMasterId = master.id;
+    staff = findJournalStaffByKey(staffList, master.altegioStaffId);
   }
-  const staff = staffList.find((s) => s.altegioStaffId === altegioStaffId);
   if (!staff || !hasAssignedPosition(staff)) {
     throw new Error("Працівника немає в актуальному штаті з посадою");
   }
   staffName = staff.name;
-  if (!directMasterId) {
+  const altegioStaffId = staff.altegioStaffId || 0;
+  const teamMemberId = staff.teamMemberId || null;
+  const staffKey = staff.id;
+  if (!directMasterId && altegioStaffId > 0) {
     const linked = await getMasterByAltegioStaffId(altegioStaffId);
     directMasterId = linked?.id || null;
   }
@@ -706,7 +763,9 @@ async function loadWriteContext(input: KrescoAppointmentInput, opts?: { isCreate
       `Цей час недоступний — він уже минув (${d}.${mo}.${y} ${hm}). Оберіть майбутній час для консультації.`,
     );
   }
-  const writeAltegio = (await shouldMirrorJournalAppointmentToAltegio({ isConsultation }));
+  // Працівник без номера Altegio (лише після перемикання): запис лише в Kresco
+  const notMirroredReason = altegioStaffId > 0 ? null : "працівник без номера Altegio";
+  const writeAltegio = !notMirroredReason && (await shouldMirrorJournalAppointmentToAltegio({ isConsultation }));
   // Час поза зміною працівника: Altegio відповідає 409 «time is not available».
   // Перевіряємо за графіком Kresco до створення запису, щоб дати зрозуміле повідомлення.
   if (opts?.isCreate && writeAltegio) {
@@ -729,6 +788,10 @@ async function loadWriteContext(input: KrescoAppointmentInput, opts?: { isCreate
     client,
     directMasterId,
     altegioStaffId,
+    teamMemberId,
+    staffKey,
+    staffList,
+    notMirroredReason,
     staffName,
     services: orderedServices,
     datetime,
@@ -742,7 +805,8 @@ async function buildServiceLineRows(
   appointmentId: string,
   services: Array<{ id: string; title: string; source?: string | null }>,
   input: KrescoAppointmentInput,
-  defaultStaffIds: number[],
+  defaultStaffKeys: string[],
+  staffList: JournalStaff[],
 ) {
   const detailByService = new Map<string, KrescoServiceLineInput>();
   for (const line of input.serviceLines || []) {
@@ -760,10 +824,8 @@ async function buildServiceLineRows(
         : Number(detail?.cost) || 0,
     );
     const cost = linePayable(firstCost, amount, discountPercent);
-    const staffIds = Array.isArray(detail?.staffIds)
-      ? detail!.staffIds!.map(Number).filter((id) => id > 0)
-      : [...defaultStaffIds];
-    if (staffIds.length === 0) {
+    const staffKeys = Array.isArray(detail?.staffIds) ? normalizeStaffKeys(detail!.staffIds) : [...defaultStaffKeys];
+    if (staffKeys.length === 0) {
       throw new Error(`У послузі «${s.title}» має бути хоча б один виконавець`);
     }
     // Kresco-only: без Altegio id. Mapped: default з таблиці мапінгу. Виняток — ALTEGIO_WRITE_AS.
@@ -777,7 +839,7 @@ async function buildServiceLineRows(
       cost,
       firstCost,
       discountPercent,
-      staffIdsJson: serializeStaffIds(staffIds),
+      ...staffColumnsFromKeys(staffKeys, staffList),
     });
   }
   return rows;
@@ -801,42 +863,36 @@ async function applyCardExtras(
   input: KrescoAppointmentInput,
   ctx: {
     altegioStaffId: number;
+    staffKey: string;
     staffName: string;
     services: Array<{ id: string; title: string }>;
   },
   kind: "create" | "update",
 ) {
+  const primaryInput = {
+    altegioStaffId: ctx.altegioStaffId,
+    staffKey: ctx.staffKey,
+    staffName: ctx.staffName,
+    role: "master",
+    isPrimary: true,
+  };
   const participantInputs =
-    input.participants && input.participants.length > 0
-      ? input.participants
-      : [
-          {
-            altegioStaffId: ctx.altegioStaffId,
-            staffName: ctx.staffName,
-            role: "master",
-            isPrimary: true,
-          },
-        ];
+    input.participants && input.participants.length > 0 ? input.participants : [primaryInput];
 
   // Гарантуємо, що primary = masterId з форми
-  const normalized = participantInputs.map((p) => ({
-    ...p,
-    isPrimary: Number(p.altegioStaffId) === ctx.altegioStaffId,
-  }));
+  const normalized = participantInputs.map((p) => {
+    const staffKey = participantStaffKey(p);
+    return { ...p, staffKey, isPrimary: staffKey === ctx.staffKey };
+  });
   if (!normalized.some((p) => p.isPrimary)) {
-    normalized.unshift({
-      altegioStaffId: ctx.altegioStaffId,
-      staffName: ctx.staffName,
-      role: "master",
-      isPrimary: true,
-    });
+    normalized.unshift(primaryInput);
   }
 
   await replaceAppointmentParticipants(appointmentId, normalized);
 
   // Якщо товари передані — кожен рядок повинен мати виконавців (валідація в replaceAppointmentGoods)
   if (input.goods) {
-    const teamIds = normalized.map((p) => Number(p.altegioStaffId)).filter((id) => id > 0);
+    const teamIds = normalizeStaffKeys(normalized.map((p) => p.staffKey));
     const goodsWithStaff = input.goods.map((g) => ({
       ...g,
       staffIds:
@@ -844,7 +900,7 @@ async function applyCardExtras(
           ? g.staffIds
           : teamIds.length > 0
             ? teamIds
-            : [ctx.altegioStaffId],
+            : [ctx.staffKey],
     }));
     await replaceAppointmentGoods(appointmentId, goodsWithStaff);
   }
@@ -860,7 +916,7 @@ async function applyCardExtras(
     after: {
       attendance: input.attendance,
       serviceIds: input.serviceIds,
-      participants: normalized.map((p) => p.altegioStaffId),
+      participants: normalized.map((p) => Number(p.altegioStaffId) || p.staffKey),
       goods: (input.goods || []).length,
     },
   });
@@ -871,20 +927,20 @@ export async function createAppointmentFromKresco(input: KrescoAppointmentInput)
   const kyivDay = kyivYmdFromDateTimeInput(ctx.datetime) || "";
   const snap = snapshotFromDirectClient(ctx.client);
   const defaultStaffIds = (() => {
-    const fromParticipants = (input.participants || [])
-      .map((p) => Number(p.altegioStaffId))
-      .filter((id) => id > 0);
+    const fromParticipants = normalizeStaffKeys((input.participants || []).map(participantStaffKey));
     if (fromParticipants.length > 0) return fromParticipants;
-    return ctx.altegioStaffId > 0 ? [ctx.altegioStaffId] : [];
+    return ctx.staffKey ? [ctx.staffKey] : [];
   })();
-  const built = await buildServiceLineRows("pending", ctx.services, input, defaultStaffIds);
+  const built = await buildServiceLineRows("pending", ctx.services, input, defaultStaffIds, ctx.staffList);
   const lineRows = built.map(({ appointmentId: _a, ...rest }) => rest);
 
   const pendingData = {
     directClientId: ctx.client.id,
     altegioClientId: ctx.client.altegioClientId,
     masterId: ctx.directMasterId,
-    altegioStaffId: ctx.altegioStaffId,
+    // Працівник без номера Altegio — власний ключ Kresco (з номером працівника підставить тригер)
+    altegioStaffId: ctx.altegioStaffId > 0 ? ctx.altegioStaffId : null,
+    ...(ctx.altegioStaffId > 0 ? {} : { teamMemberId: ctx.teamMemberId }),
     staffName: ctx.staffName,
     clientName: snap.clientName,
     clientPhone: snap.clientPhone,
@@ -922,9 +978,11 @@ export async function createAppointmentFromKresco(input: KrescoAppointmentInput)
       where: { id: pending.id },
       data: {
         status: "synced",
-        syncError: ctx.isConsultation
-          ? "консультації в Altegio вимкнено (JOURNAL_ALTEGIO_WRITE_CONSULTATIONS)"
-          : "тест: без запису в Altegio (не консультація)",
+        syncError: ctx.notMirroredReason
+          ? `${ALTEGIO_NOT_MIRRORED}${ctx.notMirroredReason}`
+          : ctx.isConsultation
+            ? "консультації в Altegio вимкнено (JOURNAL_ALTEGIO_WRITE_CONSULTATIONS)"
+            : "тест: без запису в Altegio (не консультація)",
       },
       include: appointmentWriteInclude,
     });
@@ -1081,7 +1139,8 @@ export async function updateAppointmentFromKresco(input: KrescoAppointmentInput)
       directClientId: ctx.client.id,
       altegioClientId: ctx.client.altegioClientId,
       masterId: ctx.directMasterId,
-      altegioStaffId: ctx.altegioStaffId,
+      altegioStaffId: ctx.altegioStaffId > 0 ? ctx.altegioStaffId : null,
+      ...(ctx.altegioStaffId > 0 ? {} : { teamMemberId: ctx.teamMemberId }),
       staffName: ctx.staffName,
       clientName: snap.clientName,
       clientPhone: snap.clientPhone,
@@ -1090,19 +1149,21 @@ export async function updateAppointmentFromKresco(input: KrescoAppointmentInput)
       attendance: input.attendance ?? existing.attendance,
       comment: input.comment ?? existing.comment,
       status: skipAltegio ? "synced" : "pending",
-      syncError: skipAltegio ? "dual-write вимкнено для цього типу запису" : null,
+      syncError: skipAltegio
+        ? ctx.notMirroredReason
+          ? `${ALTEGIO_NOT_MIRRORED}${ctx.notMirroredReason}`
+          : "dual-write вимкнено для цього типу запису"
+        : null,
       kyivDay,
       source: "kresco",
     },
   });
   const defaultStaffIds = (() => {
-    const fromParticipants = (input.participants || [])
-      .map((p) => Number(p.altegioStaffId))
-      .filter((id) => id > 0);
+    const fromParticipants = normalizeStaffKeys((input.participants || []).map(participantStaffKey));
     if (fromParticipants.length > 0) return fromParticipants;
-    return ctx.altegioStaffId > 0 ? [ctx.altegioStaffId] : [];
+    return ctx.staffKey ? [ctx.staffKey] : [];
   })();
-  const lineRows = await buildServiceLineRows(existing.id, ctx.services, input, defaultStaffIds);
+  const lineRows = await buildServiceLineRows(existing.id, ctx.services, input, defaultStaffIds, ctx.staffList);
   await prisma.salonAppointmentLine.deleteMany({ where: { appointmentId: existing.id } });
   await prisma.salonAppointmentLine.createMany({ data: lineRows });
 
@@ -1178,7 +1239,17 @@ export async function pushAppointmentToAltegio(
     }
 
     const staffId = Number(appt.altegioStaffId) || 0;
-    if (!(staffId > 0)) throw new Error("у записі немає працівника з id Altegio");
+    if (!(staffId > 0)) {
+      // Працівник лише в Kresco (після перемикання): дубля в Altegio немає — це не помилка, а позначка
+      if (appt.teamMemberId && recordId <= 0) {
+        await prisma.salonAppointment.update({
+          where: { id: appt.id },
+          data: { status: "synced", syncError: `${ALTEGIO_NOT_MIRRORED}працівник без номера Altegio` },
+        });
+        return { ok: true, error: null };
+      }
+      throw new Error("у записі немає працівника з id Altegio");
+    }
     let clientId = Number(appt.altegioClientId) || 0;
     if (!(clientId > 0)) {
       const client = appt.directClientId

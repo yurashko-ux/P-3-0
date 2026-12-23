@@ -4,12 +4,16 @@
 import { altegioFetch } from "@/lib/altegio/client";
 import { prisma } from "@/lib/prisma";
 import { resolveJournalCompanyId } from "./company-id";
+import { getKrescoMode } from "@/lib/kresco-mode";
+import { parseStaffKey, TEAM_MEMBER_KEY_PREFIX } from "./staff-key";
 
 export type JournalStaffKind = "master" | "assistant" | "admin" | "other";
 
 export type JournalStaff = {
+  /** Ключ працівника: номер Altegio рядком або "tm:<id Kresco>" (див. staff-key.ts) */
   id: string;
   name: string;
+  /** Номер майстра Altegio; 0 — працівник лише в Kresco */
   altegioStaffId: number;
   positionTitle: string;
   positionKind: JournalStaffKind;
@@ -190,31 +194,72 @@ const TEAM_ROLE_POSITIONS: Partial<Record<string, { kind: JournalStaffKind; titl
   admin: { kind: "admin", title: "Адміністратор" },
 };
 
-/** Штат журналу з карток Команди. Altegio — лише якщо Команда порожня. */
-export async function listJournalStaff(): Promise<JournalStaff[]> {
-  const rows = await listJournalStaffFromTeam();
+/**
+ * Штат журналу з карток Команди. Altegio — лише якщо Команда порожня.
+ * withKrescoOnly: після перемикання (Kresco головний) додати працівників без номера Altegio
+ * (ключ "tm:<id>"). До перемикання їх немає — журнал як зараз. Поки лише журнал і форма запису.
+ */
+export async function listJournalStaff(opts: { withKrescoOnly?: boolean } = {}): Promise<JournalStaff[]> {
+  const withKrescoOnly = Boolean(opts.withKrescoOnly) && (await getKrescoMode()) !== "altegio";
+  const rows = await listJournalStaffFromTeam(withKrescoOnly);
   if (rows.length > 0) return rows;
   console.warn("[journal/staff] У Команді немає людей з роллю — штат з Altegio");
   return listJournalStaffFromAltegio();
 }
 
-async function listJournalStaffFromTeam(): Promise<JournalStaff[]> {
+async function listJournalStaffFromTeam(withKrescoOnly = false): Promise<JournalStaff[]> {
   const members = await prisma.teamMember.findMany({
-    where: { isActive: true, hiddenAt: null, altegioStaffId: { not: null } },
+    where: { isActive: true, hiddenAt: null, ...(withKrescoOnly ? {} : { altegioStaffId: { not: null } }) },
     orderBy: [{ order: "asc" }, { name: "asc" }],
   });
   const rows: JournalStaff[] = [];
   for (const member of members) {
     const position = TEAM_ROLE_POSITIONS[member.salonRole];
     if (!position) continue;
+    const altegioStaffId = Number(member.altegioStaffId) || 0;
     rows.push({
-      id: String(member.altegioStaffId),
+      id: altegioStaffId > 0 ? String(altegioStaffId) : `${TEAM_MEMBER_KEY_PREFIX}${member.id}`,
       name: member.name,
-      altegioStaffId: member.altegioStaffId as number,
+      altegioStaffId,
       positionTitle: position.title,
       positionKind: position.kind,
       teamMemberId: member.id,
     });
   }
   return rows.sort((a, b) => KIND_ORDER[a.positionKind] - KIND_ORDER[b.positionKind]);
+}
+
+/** Працівник штату за ключем (номер Altegio або "tm:<id Kresco>"). */
+export function findJournalStaffByKey(staffList: JournalStaff[], key: unknown): JournalStaff | undefined {
+  const ref = parseStaffKey(key);
+  if (ref.altegioStaffId) return staffList.find((s) => s.altegioStaffId === ref.altegioStaffId);
+  if (ref.teamMemberId) return staffList.find((s) => s.teamMemberId === ref.teamMemberId);
+  return undefined;
+}
+
+/**
+ * Колонки виконавців рядка за ключами: staffIdsJson — номери Altegio (як і раніше),
+ * teamMemberIdsJson — лише якщо серед ключів є працівник без номера Altegio (інакше заповнить тригер БД).
+ */
+export function staffColumnsFromKeys(
+  keys: string[],
+  staffList: JournalStaff[],
+): { staffIdsJson: string | null; teamMemberIdsJson?: string } {
+  const altegioIds: number[] = [];
+  const teamMemberIds: string[] = [];
+  let hasKrescoOnly = false;
+  for (const key of keys) {
+    const ref = parseStaffKey(key);
+    const staff = findJournalStaffByKey(staffList, key);
+    const altegio = ref.altegioStaffId || (staff?.altegioStaffId ?? 0);
+    if (altegio > 0) {
+      if (!altegioIds.includes(altegio)) altegioIds.push(altegio);
+    } else if (ref.teamMemberId) {
+      hasKrescoOnly = true;
+    }
+    const teamMemberId = ref.teamMemberId || staff?.teamMemberId || null;
+    if (teamMemberId && !teamMemberIds.includes(teamMemberId)) teamMemberIds.push(teamMemberId);
+  }
+  const staffIdsJson = altegioIds.length > 0 ? JSON.stringify(altegioIds) : null;
+  return hasKrescoOnly ? { staffIdsJson, teamMemberIdsJson: JSON.stringify(teamMemberIds) } : { staffIdsJson };
 }

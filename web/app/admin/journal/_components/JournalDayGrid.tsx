@@ -72,6 +72,8 @@ export type JournalGridAppointment = {
   syncError: string | null;
   masterId: string | null;
   altegioStaffId: number | null;
+  /** Ключ працівника з API: номер Altegio рядком або "tm:<id Kresco>" */
+  staffKey?: string | null;
   altegioRecordId?: number | null;
   staffName: string | null;
   clientName?: string | null;
@@ -169,7 +171,8 @@ function phoneOf(row: JournalGridAppointment) {
 }
 
 function staffKey(row: JournalGridAppointment) {
-  return row.altegioStaffId != null && row.altegioStaffId > 0 ? String(row.altegioStaffId) : row.masterId || "—";
+  if (row.altegioStaffId != null && row.altegioStaffId > 0) return String(row.altegioStaffId);
+  return row.staffKey || row.masterId || "—";
 }
 
 type LayoutAppt = {

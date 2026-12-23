@@ -7,8 +7,10 @@ import {
   type JournalAttendance,
 } from "@/lib/journal/attendance";
 import { ClientNameWithLoyalty } from "@/app/admin/_components/ClientNameWithLoyalty";
+import { isStaffKey, parseStaffKey } from "@/lib/journal/staff-key";
 
 export type JournalMaster = {
+  /** Ключ працівника: номер Altegio рядком або "tm:<id Kresco>" */
   id: string;
   name: string;
   altegioStaffId: number | null;
@@ -53,7 +55,8 @@ export type ServiceLineDraft = {
   amount: number;
   firstCost: number;
   discountPercent: number;
-  staffIds: number[];
+  /** Ключі виконавців (номер Altegio рядком або "tm:<id Kresco>") */
+  staffIds: string[];
   expanded: boolean;
 };
 
@@ -65,7 +68,7 @@ type GoodDraft = {
   quantity: number;
   salePrice: number;
   altegioGoodId?: number | null;
-  staffIds: number[];
+  staffIds: string[];
   expanded: boolean;
 };
 
@@ -98,11 +101,12 @@ export type JournalAppointmentDraft = {
     firstCost?: number;
     cost?: number;
     discountPercent?: number;
-    staffIds?: number[];
+    staffIds?: Array<string | number>;
   }>;
-  participantStaffIds?: number[];
+  /** Ключі учасників (номер Altegio рядком або "tm:<id Kresco>") */
+  participantStaffIds?: Array<string | number>;
   /** Імена вже збережених учасників — щоб прихований працівник лишався на картці запису. */
-  participantLabels?: Array<{ altegioStaffId: number; staffName?: string | null; role?: string | null }>;
+  participantLabels?: Array<{ staffKey: string; staffName?: string | null; role?: string | null }>;
   goods?: GoodDraft[];
   checkoutStatus?: string | null;
   paidAmount?: number | null;
@@ -205,8 +209,22 @@ function lineTotal(firstCost: number, amount: number, discountPercent: number) {
   return Math.round(base * qty * (1 - disc / 100) * 100) / 100;
 }
 
-function staffAltegioId(m: JournalMaster): number {
-  return Number(m.altegioStaffId) || Number(m.id) || 0;
+/** Ключ працівника в каталозі: id (номер Altegio рядком або "tm:<id Kresco>"). */
+function staffKeyOfMaster(m: JournalMaster): string {
+  const id = String(m.id || "").trim();
+  if (isStaffKey(id)) return id;
+  const altegio = Number(m.altegioStaffId) || 0;
+  return altegio > 0 ? String(altegio) : "";
+}
+
+/** Ключі з чернетки: рядки й старі числа, без порожніх і дублів. */
+function toStaffKeys(raw: Array<string | number> | undefined | null): string[] {
+  const out: string[] = [];
+  for (const item of raw || []) {
+    const key = String(item ?? "").trim();
+    if (isStaffKey(key) && !out.includes(key)) out.push(key);
+  }
+  return out;
 }
 
 function StaffPhotoFrame({
@@ -322,7 +340,7 @@ export function JournalAppointmentForm({
   const [clientHits, setClientHits] = useState<JournalClient[]>([]);
   const [clientPicked, setClientPicked] = useState("");
   /** Команда запису: altegioStaffId, перший = primary */
-  const [teamIds, setTeamIds] = useState<number[]>([]);
+  const [teamIds, setTeamIds] = useState<string[]>([]);
   const [datetime, setDatetime] = useState("");
   const [serviceLines, setServiceLines] = useState<ServiceLineDraft[]>([]);
   const [goods, setGoods] = useState<GoodDraft[]>([]);
@@ -358,7 +376,7 @@ export function JournalAppointmentForm({
   const [clientLastVisitAt, setClientLastVisitAt] = useState<string | null>(null);
   const [avatarBroken, setAvatarBroken] = useState(false);
   /** Якого члена команди зараз замінюємо олівцем (altegioStaffId) */
-  const [replacingStaffId, setReplacingStaffId] = useState<number | null>(null);
+  const [replacingStaffId, setReplacingStaffId] = useState<string | null>(null);
   const [addStaffOpen, setAddStaffOpen] = useState(false);
   const [createClientOpen, setCreateClientOpen] = useState(false);
   const [createFullName, setCreateFullName] = useState("");
@@ -368,10 +386,10 @@ export function JournalAppointmentForm({
   const [createClientError, setCreateClientError] = useState<string | null>(null);
 
   const masterByAltegio = useMemo(() => {
-    const map = new Map<number, JournalMaster>();
+    const map = new Map<string, JournalMaster>();
     for (const m of catalogMasters) {
-      const id = staffAltegioId(m);
-      if (id > 0) map.set(id, m);
+      const id = staffKeyOfMaster(m);
+      if (id) map.set(id, m);
     }
     return map;
   }, [catalogMasters]);
@@ -381,19 +399,19 @@ export function JournalAppointmentForm({
       .map((id) => {
         const fromCatalog = masterByAltegio.get(id);
         if (fromCatalog) return fromCatalog;
-        const labeled = (draft?.participantLabels || []).find((p) => Number(p.altegioStaffId) === id);
-        if (!(id > 0)) return null;
+        const labeled = (draft?.participantLabels || []).find((p) => p.staffKey === id);
+        if (!isStaffKey(id)) return null;
         return {
-          id: String(id),
+          id,
           name: labeled?.staffName || `Працівник ${id}`,
-          altegioStaffId: id,
+          altegioStaffId: parseStaffKey(id).altegioStaffId,
           positionTitle: labeled?.role || "",
         } satisfies JournalMaster;
       })
       .filter((row): row is JournalMaster => Boolean(row));
   }, [teamIds, masterByAltegio, draft?.participantLabels]);
   const primaryMaster = teamMembers[0] || null;
-  const primaryStaffId = teamIds[0] || 0;
+  const primaryStaffId = teamIds[0] || "";
 
   useEffect(() => {
     if (!open) return;
@@ -439,24 +457,25 @@ export function JournalAppointmentForm({
   useEffect(() => {
     if (!open || catalogMasters.length === 0) return;
 
-    const resolveId = (raw?: string | number | null) => {
-      if (raw == null || raw === "") return 0;
-      const n = Number(raw);
-      if (Number.isFinite(n) && n > 0 && catalogMasters.some((m) => staffAltegioId(m) === n)) return n;
-      const byUuid = catalogMasters.find((m) => m.id === String(raw));
-      return byUuid ? staffAltegioId(byUuid) : Number.isFinite(n) && n > 0 ? n : 0;
+    // Ключ працівника з чернетки: номер Altegio, "tm:<id Kresco>" або старий id DirectMaster
+    const resolveId = (raw?: string | number | null): string => {
+      if (raw == null || raw === "") return "";
+      const key = String(raw).trim();
+      if (catalogMasters.some((m) => staffKeyOfMaster(m) === key)) return key;
+      const byUuid = catalogMasters.find((m) => m.id === key);
+      return byUuid ? staffKeyOfMaster(byUuid) : isStaffKey(key) ? key : "";
     };
 
-    let nextTeam: number[] = [];
+    let nextTeam: string[] = [];
     if (draft?.participantStaffIds && draft.participantStaffIds.length > 0) {
-      nextTeam = draft.participantStaffIds.map(Number).filter((id) => id > 0);
+      nextTeam = toStaffKeys(draft.participantStaffIds);
     } else {
-      const primary = resolveId(draft?.masterId) || staffAltegioId(catalogMasters[0]);
-      if (primary > 0) nextTeam = [primary];
+      const primary = resolveId(draft?.masterId) || staffKeyOfMaster(catalogMasters[0]);
+      if (primary) nextTeam = [primary];
     }
     // primary з masterId — на початок
     const primaryFromDraft = resolveId(draft?.masterId);
-    if (primaryFromDraft > 0) {
+    if (primaryFromDraft) {
       nextTeam = [primaryFromDraft, ...nextTeam.filter((id) => id !== primaryFromDraft)];
     }
     nextTeam = [...new Set(nextTeam)].slice(0, MAX_TEAM);
@@ -481,9 +500,7 @@ export function JournalAppointmentForm({
             firstCost: first,
             discountPercent: Number(l.discountPercent) || 0,
             staffIds:
-              Array.isArray(l.staffIds) && l.staffIds.length > 0
-                ? l.staffIds.map(Number).filter((id) => id > 0)
-                : [...defaultStaff],
+              Array.isArray(l.staffIds) && l.staffIds.length > 0 ? toStaffKeys(l.staffIds) : [...defaultStaff],
             expanded: false,
           };
         }),
@@ -514,9 +531,7 @@ export function JournalAppointmentForm({
       (draft?.goods || []).map((g) => ({
         ...g,
         staffIds:
-          Array.isArray(g.staffIds) && g.staffIds.length > 0
-            ? g.staffIds.map(Number).filter((id) => id > 0)
-            : [...defaultStaff],
+          Array.isArray(g.staffIds) && g.staffIds.length > 0 ? toStaffKeys(g.staffIds) : [...defaultStaff],
         expanded: Boolean(g.expanded),
       })),
     );
@@ -631,13 +646,13 @@ export function JournalAppointmentForm({
   }, [productHits]);
 
   const availableToAdd = useMemo(
-    () => catalogMasters.filter((m) => !teamIds.includes(staffAltegioId(m))),
+    () => catalogMasters.filter((m) => !teamIds.includes(staffKeyOfMaster(m))),
     [catalogMasters, teamIds],
   );
 
   if (!open) return null;
 
-  const propagateAddStaff = (staffId: number) => {
+  const propagateAddStaff = (staffId: string) => {
     setServiceLines((prev) =>
       prev.map((l) => (l.staffIds.includes(staffId) ? l : { ...l, staffIds: [...l.staffIds, staffId] })),
     );
@@ -646,14 +661,14 @@ export function JournalAppointmentForm({
     );
   };
 
-  const propagateRemoveStaff = (staffId: number) => {
+  const propagateRemoveStaff = (staffId: string) => {
     setServiceLines((prev) =>
       prev.map((l) => ({ ...l, staffIds: l.staffIds.filter((id) => id !== staffId) })),
     );
     setGoods((prev) => prev.map((g) => ({ ...g, staffIds: g.staffIds.filter((id) => id !== staffId) })));
   };
 
-  const propagateReplaceStaff = (oldId: number, newId: number) => {
+  const propagateReplaceStaff = (oldId: string, newId: string) => {
     setServiceLines((prev) =>
       prev.map((l) => {
         if (!l.staffIds.includes(oldId)) {
@@ -678,8 +693,8 @@ export function JournalAppointmentForm({
     );
   };
 
-  const addToTeam = (staffId: number) => {
-    if (!(staffId > 0) || teamIds.includes(staffId)) return;
+  const addToTeam = (staffId: string) => {
+    if (!staffId || teamIds.includes(staffId)) return;
     if (teamIds.length >= MAX_TEAM) {
       setError(`Максимум ${MAX_TEAM} учасників у команді запису`);
       return;
@@ -690,7 +705,7 @@ export function JournalAppointmentForm({
     setError(null);
   };
 
-  const removeFromTeam = (staffId: number) => {
+  const removeFromTeam = (staffId: string) => {
     if (teamIds.length <= 1) {
       setError("У записі має залишитись хоча б один працівник");
       return;
@@ -799,8 +814,8 @@ export function JournalAppointmentForm({
     }
   };
 
-  const replaceInTeam = (oldId: number, newId: number) => {
-    if (!(newId > 0) || newId === oldId) {
+  const replaceInTeam = (oldId: string, newId: string) => {
+    if (!newId || newId === oldId) {
       setReplacingStaffId(null);
       return;
     }
@@ -815,7 +830,7 @@ export function JournalAppointmentForm({
     setError(null);
   };
 
-  const removeStaffFromServiceLine = (key: string, staffId: number) => {
+  const removeStaffFromServiceLine = (key: string, staffId: string) => {
     setServiceLines((prev) =>
       prev.map((l) =>
         l.key === key ? { ...l, staffIds: l.staffIds.filter((id) => id !== staffId) } : l,
@@ -823,7 +838,7 @@ export function JournalAppointmentForm({
     );
   };
 
-  const removeStaffFromGoodLine = (key: string, staffId: number) => {
+  const removeStaffFromGoodLine = (key: string, staffId: string) => {
     setGoods((prev) =>
       prev.map((g) =>
         g.key === key ? { ...g, staffIds: g.staffIds.filter((id) => id !== staffId) } : g,
@@ -842,13 +857,15 @@ export function JournalAppointmentForm({
       .map((id, i) => {
         const m = masterByAltegio.get(id);
         return {
-          altegioStaffId: id,
+          staffKey: id,
+          // Номер Altegio — для сумісності зі старим форматом; працівник Kresco — лише staffKey
+          altegioStaffId: parseStaffKey(id).altegioStaffId || 0,
           staffName: m?.name,
           role: m?.positionKind || "master",
           isPrimary: i === 0,
         };
       })
-      .filter((p) => p.altegioStaffId > 0);
+      .filter((p) => isStaffKey(p.staffKey));
   };
 
   const submit = async (opts?: { thenCheckout?: boolean }) => {
@@ -1019,8 +1036,8 @@ export function JournalAppointmentForm({
   };
 
   const renderLineStaffChips = (
-    staffIds: number[],
-    onRemove: (staffId: number) => void,
+    staffIds: string[],
+    onRemove: (staffId: string) => void,
     round: boolean,
   ) => (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -1152,8 +1169,8 @@ export function JournalAppointmentForm({
                   className="select select-bordered select-sm w-full bg-white rounded-lg"
                   defaultValue=""
                   onChange={(e) => {
-                    const id = Number(e.target.value);
-                    if (!(id > 0)) return;
+                    const id = String(e.target.value || "");
+                    if (!isStaffKey(id)) return;
                     if (replacingStaffId != null) replaceInTeam(replacingStaffId, id);
                     else addToTeam(id);
                     e.target.value = "";
@@ -1163,10 +1180,10 @@ export function JournalAppointmentForm({
                     {replacingStaffId != null ? "Замінити на…" : "Додати майстра / асистента…"}
                   </option>
                   {(replacingStaffId != null
-                    ? catalogMasters.filter((m) => !teamIds.includes(staffAltegioId(m)))
+                    ? catalogMasters.filter((m) => !teamIds.includes(staffKeyOfMaster(m)))
                     : availableToAdd
                   ).map((m) => (
-                    <option key={m.id} value={staffAltegioId(m)}>
+                    <option key={m.id} value={staffKeyOfMaster(m)}>
                       {m.name}
                       {m.positionTitle ? ` · ${m.positionTitle}` : ""}
                     </option>
@@ -1176,7 +1193,7 @@ export function JournalAppointmentForm({
 
               <div className="space-y-2">
                 {teamMembers.map((m, idx) => {
-                  const sid = staffAltegioId(m);
+                  const sid = staffKeyOfMaster(m);
                   return (
                     <div
                       key={sid}

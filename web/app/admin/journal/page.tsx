@@ -75,6 +75,25 @@ function MobileWeekBar({ day, onPick }: { day: string; onPick: (ymd: string) => 
   );
 }
 
+type StaffKeyedAppointment = {
+  staffKey?: string | null;
+  participants?: Array<{ staffKey?: string | null }>;
+};
+
+/** Ключі учасників запису (номер Altegio рядком або "tm:<id Kresco>"). */
+function participantKeysOf(a: StaffKeyedAppointment): string[] {
+  return (a.participants || []).map((x) => String(x.staffKey || "")).filter(Boolean);
+}
+
+/** Виконавці рядка; порожньо — уся команда запису, інакше головний працівник. */
+function lineStaffOrTeam(staffKeys: string[] | undefined, a: StaffKeyedAppointment): string[] {
+  const own = (staffKeys || []).filter(Boolean);
+  if (own.length > 0) return own;
+  const team = participantKeysOf(a);
+  if (team.length > 0) return team;
+  return a.staffKey ? [a.staffKey] : [];
+}
+
 export default function JournalDayPage() {
   const { day, setDay, viewMode, setSidebarActions } = useJournalDay();
   const [appointments, setAppointments] = useState<JournalGridAppointment[]>([]);
@@ -285,7 +304,7 @@ export default function JournalDayPage() {
         ? new Date(row.directClient.lastVisitAt).toISOString()
         : null,
       altegioRecordId: row.altegioRecordId ?? null,
-      masterId: row.altegioStaffId ? String(row.altegioStaffId) : row.masterId || undefined,
+      masterId: row.altegioStaffId ? String(row.altegioStaffId) : row.staffKey || row.masterId || undefined,
       datetime: p.datetimeLocal,
       seanceLength: row.seanceLength,
       comment: row.comment || "",
@@ -322,11 +341,8 @@ export default function JournalDayPage() {
           : null,
         altegioClientId: a.altegioClientId ?? a.directClient?.altegioClientId ?? null,
         altegioRecordId: a.altegioRecordId ?? null,
-        masterId: a.altegioStaffId
-          ? String(a.altegioStaffId)
-          : primary?.altegioStaffId
-            ? String(primary.altegioStaffId)
-            : a.masterId || undefined,
+        // Ключ працівника: номер Altegio рядком (як раніше) або "tm:<id Kresco>"
+        masterId: a.staffKey || primary?.staffKey || a.masterId || undefined,
         datetime: ap.datetimeLocal,
         seanceLength: a.seanceLength,
         comment: a.comment || "",
@@ -343,22 +359,10 @@ export default function JournalDayPage() {
               cost?: number;
               firstCost?: number;
               discountPercent?: number;
-              staffIdsJson?: string | null;
+              staffKeys?: string[];
               service?: { durationSec?: number } | null;
             }) => {
-              let staffIds: number[] = [];
-              try {
-                const parsed = l.staffIdsJson ? JSON.parse(l.staffIdsJson) : [];
-                if (Array.isArray(parsed)) staffIds = parsed.map(Number).filter((id: number) => id > 0);
-              } catch {
-                staffIds = [];
-              }
-              if (staffIds.length === 0) {
-                staffIds = (a.participants || [])
-                  .map((x: { altegioStaffId: number }) => Number(x.altegioStaffId))
-                  .filter((id: number) => id > 0);
-                if (staffIds.length === 0 && a.altegioStaffId) staffIds = [Number(a.altegioStaffId)];
-              }
+              const staffIds = lineStaffOrTeam(l.staffKeys, a);
               return {
                 key: l.id,
                 serviceId: l.serviceId,
@@ -372,12 +376,10 @@ export default function JournalDayPage() {
               };
             },
           ),
-        participantStaffIds: (a.participants || [])
-          .map((x: { altegioStaffId: number }) => Number(x.altegioStaffId))
-          .filter((id: number) => id > 0),
+        participantStaffIds: participantKeysOf(a),
         participantLabels: (a.participants || []).map(
-          (x: { altegioStaffId: number; staffName?: string | null; role?: string | null }) => ({
-            altegioStaffId: Number(x.altegioStaffId),
+          (x: { staffKey?: string; staffName?: string | null; role?: string | null }) => ({
+            staffKey: String(x.staffKey || ""),
             staffName: x.staffName || a.staffName || null,
             role: x.role || null,
           }),
@@ -391,21 +393,9 @@ export default function JournalDayPage() {
             quantity: number;
             salePrice: number;
             altegioGoodId?: number | null;
-            staffIdsJson?: string | null;
+            staffKeys?: string[];
           }) => {
-            let staffIds: number[] = [];
-            try {
-              const parsed = g.staffIdsJson ? JSON.parse(g.staffIdsJson) : [];
-              if (Array.isArray(parsed)) staffIds = parsed.map(Number).filter((id: number) => id > 0);
-            } catch {
-              staffIds = [];
-            }
-            if (staffIds.length === 0) {
-              staffIds = (a.participants || [])
-                .map((x: { altegioStaffId: number }) => Number(x.altegioStaffId))
-                .filter((id: number) => id > 0);
-              if (staffIds.length === 0 && a.altegioStaffId) staffIds = [Number(a.altegioStaffId)];
-            }
+            const staffIds = lineStaffOrTeam(g.staffKeys, a);
             return {
               key: g.id,
               productId: g.productId,
@@ -586,6 +576,7 @@ export default function JournalDayPage() {
         syncError: appointment.syncError || null,
         masterId: appointment.masterId || null,
         altegioStaffId: appointment.altegioStaffId ?? null,
+        staffKey: appointment.staffKey ?? null,
         altegioRecordId: appointment.altegioRecordId ?? null,
         staffName: appointment.staffName || null,
         clientName: appointment.clientName || null,

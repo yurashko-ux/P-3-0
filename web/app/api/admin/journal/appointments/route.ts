@@ -9,6 +9,7 @@ import {
   listAppointmentsForDay,
 } from "@/lib/journal";
 import { listJournalStaff, hasAssignedPosition, isCalendarColumn } from "@/lib/journal/staff";
+import { staffKeyOf } from "@/lib/journal/staff-key";
 import { isHiddenJournalStaff, loadHiddenStaffIndex } from "@/lib/team/hidden-staff";
 import { readTeamMemberAvatar } from "@/lib/team/avatar";
 import { hasCachedClientAvatar } from "@/lib/journal/cached-client-avatar";
@@ -35,7 +36,7 @@ export async function GET(req: NextRequest) {
     await ensureCanonicalServicesSeeded();
     const [appointments, staffAll, servicesRaw] = await Promise.all([
       listAppointmentsForDay(day),
-      listJournalStaff(),
+      listJournalStaff({ withKrescoOnly: true }),
       prisma.salonService.findMany({
         where: { isActive: true },
         orderBy: [{ kind: "asc" }, { title: "asc" }],
@@ -61,23 +62,32 @@ export async function GET(req: NextRequest) {
     }));
     const hidden = await loadHiddenStaffIndex();
     const staffBase = staffAll.filter(hasAssignedPosition).filter((row) => !isHiddenJournalStaff(hidden, row));
+    // Фото й Instagram з картки Команди; ключ — працівник (номер Altegio рядком або "tm:<id Kresco>")
     const staffIds = staffBase.map((s) => s.altegioStaffId).filter((id) => id > 0);
+    const krescoOnlyIds = staffBase.filter((s) => !(s.altegioStaffId > 0) && s.teamMemberId).map((s) => s.teamMemberId as string);
     const teamRows =
-      staffIds.length > 0
+      staffIds.length > 0 || krescoOnlyIds.length > 0
         ? await prisma.teamMember.findMany({
-            where: { altegioStaffId: { in: staffIds }, isActive: true },
+            where: {
+              isActive: true,
+              OR: [
+                ...(staffIds.length > 0 ? [{ altegioStaffId: { in: staffIds } }] : []),
+                ...(krescoOnlyIds.length > 0 ? [{ id: { in: krescoOnlyIds } }] : []),
+              ],
+            },
             select: { id: true, altegioStaffId: true, instagramUsername: true },
           })
         : [];
-    const igByStaff = new Map<number, string | null>();
-    const photoByStaff = new Map<number, string>();
+    const igByStaff = new Map<string, string | null>();
+    const photoByStaff = new Map<string, string>();
     await Promise.all(
       teamRows.map(async (t) => {
-        if (t.altegioStaffId == null) return;
-        igByStaff.set(t.altegioStaffId, t.instagramUsername || null);
+        const key = staffKeyOf({ altegioStaffId: t.altegioStaffId, teamMemberId: t.id });
+        if (!key) return;
+        igByStaff.set(key, t.instagramUsername || null);
         try {
           const photo = await readTeamMemberAvatar(t.id);
-          if (photo) photoByStaff.set(t.altegioStaffId, `/api/admin/team/members/${t.id}/avatar`);
+          if (photo) photoByStaff.set(key, `/api/admin/team/members/${t.id}/avatar`);
         } catch (err) {
           console.warn("[journal] Не вдалось прочитати фото співробітника", t.id, err);
         }
@@ -85,8 +95,8 @@ export async function GET(req: NextRequest) {
     );
     const staff = staffBase.map((s) => ({
       ...s,
-      instagramUsername: igByStaff.get(s.altegioStaffId) || null,
-      photoUrl: photoByStaff.get(s.altegioStaffId) || null,
+      instagramUsername: igByStaff.get(s.id) || null,
+      photoUrl: photoByStaff.get(s.id) || null,
     }));
     const masters = staff.filter(isCalendarColumn);
 
