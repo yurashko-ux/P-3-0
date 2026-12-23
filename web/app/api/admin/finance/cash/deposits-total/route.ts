@@ -4,6 +4,8 @@ import { kvRead } from "@/lib/kv";
 import { prisma } from "@/lib/prisma";
 import { requireFinanceDocsSection } from "@/lib/finance/require-finance-docs-auth";
 
+import { isKrescoMaster } from "@/lib/kresco-mode";
+
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
@@ -12,6 +14,21 @@ export async function GET(req: NextRequest) {
   const auth = await requireFinanceDocsSection(req, "view");
   if (auth instanceof NextResponse) return auth;
   try {
+    if (await isKrescoMaster()) {
+      // Після перемикання на Kresco — залишки реєстру завдатків Kresco.
+      const ledger = await prisma.clientDepositAccount.aggregate({
+        where: { isActive: true, balance: { gt: 0 } },
+        _sum: { balance: true },
+        _count: { _all: true },
+      });
+      return NextResponse.json({
+        ok: true,
+        total: Math.round((ledger._sum.balance ?? 0) * 100) / 100,
+        clients: ledger._count._all,
+        snapshotAt: new Date().toISOString(),
+        source: "kresco_ledger",
+      });
+    }
     const [result, lastRunAt] = await Promise.all([
       prisma.clientDepositAccount.aggregate({
         where: { altegioBalance: { gt: 0 } },

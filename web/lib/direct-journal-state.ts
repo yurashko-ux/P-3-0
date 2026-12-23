@@ -177,7 +177,7 @@ function planCardChanges(
 
 /**
  * Оновлює картку одного клієнта після зміни запису в Kresco. Три запити до БД, четвертий — лише якщо є зміни.
- * Правила ті самі, що в №107. Помилка не має ламати збереження запису — її ловить той, хто викликає.
+ * Правила ті самі, що в №111. Помилка не має ламати збереження запису — її ловить той, хто викликає.
  */
 export async function syncDirectCardFromJournal(appointmentId: string, options?: { cancelled?: boolean }) {
   const appointment = await prisma.salonAppointment.findUnique({

@@ -5,6 +5,7 @@ import {
   type AltegioClientDeposit,
 } from "@/lib/altegio/client-deposits";
 import type { DepositBalanceAccount } from "@/lib/altegio/deposit-balance-lookup";
+import { isKrescoMaster } from "@/lib/kresco-mode";
 import { prisma } from "@/lib/prisma";
 import { runWithAltegioDeadline } from "@/lib/altegio/client";
 
@@ -22,16 +23,20 @@ const LIVE_BUDGET_MS = 200_000;
 
 type DepositsResult = Awaited<ReturnType<typeof fetchChainClientDeposits>>;
 
-async function loadSnapshotDeposits(): Promise<{
+/** fromLedger — після перемикання на Kresco: залишки з реєстру Kresco, а не зі знімка Altegio. */
+async function loadSnapshotDeposits(fromLedger = false): Promise<{
   deposits: AltegioClientDeposit[];
   snapshotAt: string | null;
 }> {
   const rows = await prisma.clientDepositAccount.findMany({
-    where: { altegioDepositId: { not: null }, altegioBalance: { gt: 0 } },
+    where: fromLedger
+      ? { altegioDepositId: { not: null }, isActive: true, balance: { gt: 0 } }
+      : { altegioDepositId: { not: null }, altegioBalance: { gt: 0 } },
     select: {
       altegioDepositId: true,
       altegioClientId: true,
       title: true,
+      balance: true,
       altegioBalance: true,
       altegioBalanceAt: true,
       blocked: true,
@@ -48,7 +53,7 @@ async function loadSnapshotDeposits(): Promise<{
       clientName: name || null,
       clientPhone: row.directClient?.phone ?? null,
       depositTypeTitle: row.title,
-      balance: row.altegioBalance ?? 0,
+      balance: fromLedger ? row.balance : row.altegioBalance ?? 0,
       blocked: row.blocked,
     } as unknown as AltegioClientDeposit;
   });
@@ -157,7 +162,15 @@ export async function GET(req: NextRequest) {
     const startedAt = Date.now();
     let result: DepositsResult & { snapshotAt?: string | null };
     let liveError: string | null = null;
-    try {
+    if (await isKrescoMaster()) {
+      // Після перемикання на Kresco правда — реєстр завдатків Kresco; Altegio не опитуємо.
+      const ledger = await loadSnapshotDeposits(true);
+      result = {
+        deposits: ledger.deposits,
+        source: "kresco_ledger",
+        snapshotAt: new Date().toISOString(),
+      } as unknown as DepositsResult & { snapshotAt?: string | null };
+    } else try {
       result = await runWithAltegioDeadline(LIVE_BUDGET_MS, () =>
         fetchChainClientDeposits({
           balanceFrom: 0.01,

@@ -601,7 +601,7 @@ export function AdminToolsModal({
     }
   };
 
-  /** Звірка з Altegio (API) для клієнтів інциденту 21.12: автоланцюг батчів (кнопки №110 / №111). */
+  /** Звірка з Altegio (API) для клієнтів інциденту 21.12: автоланцюг батчів (кнопки №114 / №115). */
   const handleAltegioApiReconcileAllBatches = async (
     baseEndpoint: string,
     method: "GET" | "POST",
@@ -665,7 +665,7 @@ export function AdminToolsModal({
         `${lastError ? `⚠️ Зупинено: ${lastError}\n\n` : ""}${head}\n\n` +
           `Клієнтів у списку: ${total}, оброблено: ${rows.length}\n` +
           `Стан/майстер ${apply ? "виправлено" : "відрізняються"}: ${withChanges.length}\n` +
-          `Дати відрізняються від Altegio: ${datesDiffer.length}${apply ? " (виправляє self-heal)" : " (виправить №111)"}\n` +
+          `Дати відрізняються від Altegio: ${datesDiffer.length}${apply ? " (виправляє self-heal)" : " (виправить №115)"}\n` +
           `Пропущено: ${skipped.length}, помилок: ${errors.length}\n\n` +
           (lines.length ? lines.join("\n") : "Розбіжностей немає") +
           (skipped.length
@@ -850,7 +850,7 @@ export function AdminToolsModal({
     }
   };
 
-  // Кількість кнопок: 111. При додаванні нової кнопки завжди додавати її в кінець відповідної категорії та оновлювати цю кількість у коментарі.
+  // Кількість кнопок: 117. При додаванні нової кнопки завжди додавати її в кінець відповідної категорії та оновлювати цю кількість у коментарі.
   const tools = [
     {
       category: "Тести",
@@ -2660,10 +2660,10 @@ export function AdminToolsModal({
         },
         {
           icon: "✍️",
-          label: "Застосувати: записати в картки Direct дані журналу (спершу №106)",
+          label: "Застосувати: записати в картки Direct дані журналу (спершу №110)",
           endpoint: "/api/admin/direct/journal-state-compare",
           method: "POST" as const,
-          confirm: "Кнопка №107. Записати в картки Direct дати, суми й майстрів із журналу? Спершу перегляньте сухий прогін у кнопці №106.",
+          confirm: "Кнопка №111. Записати в картки Direct дати, суми й майстрів із журналу? Спершу перегляньте сухий прогін у кнопці №110.",
           successMessage: (data: any) =>
             `✍️ Оновлено карток: ${data.applied}\nПоля: ${JSON.stringify(data.plan.byField)}`,
         },
@@ -2684,10 +2684,10 @@ export function AdminToolsModal({
         },
         {
           icon: "✍️",
-          label: "Застосувати: записати старт і рухи в реєстр завдатків (спершу №108)",
+          label: "Застосувати: записати старт і рухи в реєстр завдатків (спершу №112)",
           endpoint: "/api/admin/deposits/ledger-sync",
           method: "POST" as const,
-          confirm: "Кнопка №109. Записати в реєстр завдатків старт зі знімка й нові рухи? Спершу перегляньте сухий прогін у кнопці №108.",
+          confirm: "Кнопка №113. Записати в реєстр завдатків старт зі знімка й нові рухи? Спершу перегляньте сухий прогін у кнопці №112.",
           successMessage: (data: any) =>
             data.ready ? `✍️ Записано рухів: ${data.applied}\nРозбіжностей: ${data.diffCount}` : `💰 ${data.reason}`,
         },
@@ -2705,11 +2705,35 @@ export function AdminToolsModal({
         },
         {
           icon: "✍️",
-          label: "Застосувати звірку з Altegio (API) для клієнтів після збою 21.12 (спершу №110)",
+          label: "Застосувати звірку з Altegio (API) для клієнтів після збою 21.12 (спершу №114)",
           endpoint: "/api/admin/direct/reconcile-from-altegio-api",
           method: "POST" as const,
           isAltegioApiReconcile: true,
-          confirm: "Кнопка №111. Записати в картки стан, майстрів і дати з Altegio (API)? Спершу перегляньте сухий прогін у кнопці №110.",
+          confirm: "Кнопка №115. Записати в картки стан, майстрів і дати з Altegio (API)? Спершу перегляньте сухий прогін у кнопці №114.",
+        },
+      ],
+    },
+    {
+      // Додаємо в КІНЕЦЬ, щоб не зсувати нумерацію існуючих кнопок. Інструменти дня перемикання на Kresco.
+      category: "Перехід на Kresco",
+      items: [
+        {
+          icon: "⚖️",
+          label: "Завдатки: вирівняти реєстр за Altegio — сухий прогін",
+          endpoint: "/api/admin/deposits/align",
+          method: "GET" as const,
+          successMessage: (data: any) =>
+            `⚖️ Вирівнювання реєстру завдатків (сухий прогін, нічого не записано)\n\nЗнімок Altegio: ${data.snapshotAt || "немає"}${data.snapshotStale ? " ⚠️ застарий" : ""}\nРахунків: ${data.accounts}, без знімка: ${data.withoutSnapshot}\nРеєстр: ${data.totalLedger}\nAltegio: ${data.totalAltegio}\nРозбіжностей: ${data.diffCount} на ${data.diffSum}\n\n${(data.rows || []).map((r: any) => `${r.clientName || r.altegioClientId}: реєстр ${r.ledger} → Altegio ${r.altegio} (${r.delta > 0 ? "+" : ""}${r.delta})`).join("\n")}`,
+        },
+        {
+          icon: "✍️",
+          label: "Завдатки: вирівняти реєстр за Altegio — застосувати (лише в день перемикання, спершу №116)",
+          endpoint: "/api/admin/deposits/align",
+          method: "POST" as const,
+          confirm:
+            "Кнопка №117. Дописати в реєстр завдатків рядки «Вирівняно за Altegio», щоб залишки дорівнювали знімку Altegio? Це крок дня перемикання на Kresco. Спершу перегляньте сухий прогін у кнопці №116.",
+          successMessage: (data: any) =>
+            `✍️ Вирівняно рахунків: ${data.applied}\nРеєстр тепер дорівнює Altegio: ${data.totalAltegio}`,
         },
       ],
     },

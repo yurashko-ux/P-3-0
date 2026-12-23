@@ -5,6 +5,7 @@ import { listPaymentAccounts } from "@/lib/finance/own-accounts";
 import { topUpClientDepositInAltegio } from "@/lib/altegio/deposit-topup-write";
 import { appendDepositTopUp, listClientDepositOptions } from "@/lib/deposits/store";
 import { isJournalAltegioWriteSkipped } from "@/lib/journal/altegio-write-gate";
+import { isKrescoMaster } from "@/lib/kresco-mode";
 
 function toMoney(n: number): number {
   return Math.round(n * 100) / 100;
@@ -69,7 +70,8 @@ export async function topUpDepositFromAppointment(input: DepositTopUpFromAppoint
         ? appointment.altegioStaffId
         : null;
 
-  const skipAltegio = isJournalAltegioWriteSkipped();
+  // До перемикання — як зараз (змінна середовища). Після перемикання на Kresco поповнення дублюється в Altegio.
+  const skipAltegio = isJournalAltegioWriteSkipped() && !(await isKrescoMaster());
   const result = skipAltegio
     ? {
         documentId: null,

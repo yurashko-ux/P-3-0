@@ -34,7 +34,7 @@ type Movement = {
  * Сухий прогін за замовчуванням. Читання: 5 запитів.
  * Застосування: createMany стартів, по одному create на рух, update на змінений рахунок
  * і updateMany для позначок звірки.
- * `applyIfAnchored` — для нічного крону: пише лише після ручного старту (кнопка №109).
+ * `applyIfAnchored` — для нічного крону: пише лише після ручного старту (кнопка №113).
  */
 export async function syncDepositLedger(options: { apply?: boolean; applyIfAnchored?: boolean } = {}) {
   const accounts = await prisma.clientDepositAccount.findMany({

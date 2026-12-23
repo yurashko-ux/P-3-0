@@ -26,6 +26,7 @@ import { getUsdUahRate } from "@/lib/warehouse/fx";
 import { getOrFixDailyFxRates } from "@/lib/fx/daily-rates";
 import { resolveJournalCompanyId } from "./company-id";
 import { isJournalAltegioImportEnabled, isJournalAltegioWriteSkipped } from "./altegio-write-gate";
+import { isKrescoMaster } from "@/lib/kresco-mode";
 import { hiddenFinanceAccountIds } from "@/lib/finance/account-archive";
 import { altegioStorageIdForWrites } from "@/lib/warehouse/storages";
 import { listPaymentAccounts } from "@/lib/finance/own-accounts";
@@ -598,7 +599,8 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
   if (!appointment) throw new Error("Запис не знайдено");
   if (appointment.status === "deleted") throw new Error("Запис видалено");
   // Перемикач вимкнув запис в Altegio — працюємо лише в Kresco, як і раніше.
-  const gateSkipped = isJournalAltegioWriteSkipped();
+  // Після перемикання на Kresco (режим «Kresco головний») чек разом з оплатою завдатком дублюється в Altegio.
+  const gateSkipped = isJournalAltegioWriteSkipped() && !(await isKrescoMaster());
   // Чому чек не дублюється в Altegio. Kresco зберігає його завжди; з позначкою, якщо дубль не пройшов.
   let mirrorIssue: string | null = null;
   if (!gateSkipped && !(appointment.altegioRecordId && appointment.altegioRecordId > 0)) {

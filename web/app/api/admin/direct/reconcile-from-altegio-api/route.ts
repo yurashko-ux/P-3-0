@@ -1,7 +1,7 @@
 // Звірка карток Direct із записами Altegio (напряму з API) для клієнтів, зачеплених
 // інцидентом 21.12.2026 (крони переписали їх застарілими вебхуками з KV).
 // GET — сухий прогін (нічого не записує). POST — застосування.
-// Батчами: ?offset=N (відповідь містить nextOffset). Кнопки №110 / №111 в AdminToolsModal.
+// Батчами: ?offset=N (відповідь містить nextOffset). Кнопки №114 / №115 в AdminToolsModal.
 
 import { NextRequest, NextResponse } from 'next/server';
 import { isDirectAdminAuthorizedAsync } from '@/lib/direct-admin-auth';
@@ -38,7 +38,7 @@ async function handle(req: NextRequest, apply: boolean) {
 }
 
 export async function GET(req: NextRequest) {
-  // GET — лише сухий прогін; застосування — тільки POST (кнопка №111).
+  // GET — лише сухий прогін; застосування — тільки POST (кнопка №115).
   return handle(req, false);
 }
 
