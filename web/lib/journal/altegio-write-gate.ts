@@ -52,6 +52,17 @@ export function shouldWriteJournalAppointmentToAltegio(opts: {
 }
 
 /**
+ * Те саме, що shouldWriteJournalAppointmentToAltegio, плюс перемикач переходу:
+ * після перемикання на Kresco (режим «Kresco головний») в Altegio дублюються всі записи, не лише консультації.
+ * До перемикання — як зараз (змінні середовища).
+ */
+export async function shouldMirrorJournalAppointmentToAltegio(opts: { isConsultation: boolean }): Promise<boolean> {
+  if (shouldWriteJournalAppointmentToAltegio(opts)) return true;
+  const { isKrescoMaster } = await import("@/lib/kresco-mode");
+  return isKrescoMaster();
+}
+
+/**
  * Імпорт журналу Altegio → Kresco (вебхук record, крон sync-journal-records, ручний синк дня,
  * підхоплення оплат з Altegio у чек).
  * JOURNAL_ALTEGIO_IMPORT (за замовчуванням «1»): адміни ще працюють в Altegio.

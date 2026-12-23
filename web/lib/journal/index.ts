@@ -20,7 +20,7 @@ import { linePayable, serializeStaffIds } from "./line-staff";
 import {
   isConsultationServiceKind,
   isJournalAltegioImportEnabled,
-  shouldWriteJournalAppointmentToAltegio,
+  shouldMirrorJournalAppointmentToAltegio,
 } from "./altegio-write-gate";
 import { isKrescoRecordNumberConflict, nextKrescoRecordNumber } from "./kresco-record-number";
 import { ensureAltegioClientId } from "@/lib/altegio/clients-write";
@@ -233,8 +233,21 @@ export async function upsertSalonAppointmentFromAltegio(
   const recordId = Number(input.altegioRecordId) || 0;
   const deleted = input.deleted === true || input.status === "delete";
 
+  // Після перемикання на Kresco запис, створений чи змінений у Kresco, — головний: Altegio лише його копія.
+  // Зміни з Altegio по ньому (зокрема відлуння наших же дублів) не приймаємо, лише логуємо розбіжність.
+  const { isKrescoMaster } = await import("@/lib/kresco-mode");
+  const krescoMaster = await isKrescoMaster();
+
   if (deleted && recordId > 0) {
     const existing = await prisma.salonAppointment.findUnique({ where: { altegioRecordId: recordId } });
+    if (existing && krescoMaster && existing.source === "kresco") {
+      if (existing.status !== "deleted") {
+        console.warn(
+          `[journal] Режим Kresco: запис ${existing.id} (Altegio ${recordId}) видалено в Altegio, але в Kresco він активний — не чіпаємо`,
+        );
+      }
+      return existing;
+    }
     if (existing) {
       await prisma.salonAppointment.update({
         where: { id: existing.id },
@@ -249,6 +262,20 @@ export async function upsertSalonAppointmentFromAltegio(
     recordId > 0
       ? await prisma.salonAppointment.findUnique({ where: { altegioRecordId: recordId } })
       : null;
+  if (existing?.source === "kresco" && krescoMaster) {
+    const altegioDatetime = parseAppointmentDatetime(input.datetime);
+    const sameTime =
+      !altegioDatetime || !existing.datetime || Math.abs(altegioDatetime.getTime() - existing.datetime.getTime()) < 60_000;
+    const altegioStaffId = Number(input.altegioStaffId) || 0;
+    const sameStaff = !(altegioStaffId > 0) || altegioStaffId === Number(existing.altegioStaffId || 0);
+    if (!sameTime || !sameStaff) {
+      console.warn(
+        `[journal] Режим Kresco: запис ${existing.id} (Altegio ${recordId}) в Altegio відрізняється` +
+          `${sameTime ? "" : ` (час ${input.datetime})`}${sameStaff ? "" : ` (майстер ${altegioStaffId})`} — головний Kresco, імпорт пропущено`,
+      );
+    }
+    return existing;
+  }
   // Kresco попереду: правку чи скасування ще не продубльовано — стан з Altegio її б відкотив.
   if (existing?.source === "kresco" && isAltegioMirrorPending(existing)) {
     console.log(
@@ -679,7 +706,7 @@ async function loadWriteContext(input: KrescoAppointmentInput, opts?: { isCreate
       `Цей час недоступний — він уже минув (${d}.${mo}.${y} ${hm}). Оберіть майбутній час для консультації.`,
     );
   }
-  const writeAltegio = shouldWriteJournalAppointmentToAltegio({ isConsultation });
+  const writeAltegio = (await shouldMirrorJournalAppointmentToAltegio({ isConsultation }));
   // Час поза зміною працівника: Altegio відповідає 409 «time is not available».
   // Перевіряємо за графіком Kresco до створення запису, щоб дати зрозуміле повідомлення.
   if (opts?.isCreate && writeAltegio) {
@@ -1238,7 +1265,7 @@ export async function retryPendingAltegioMirrors(limit = 5) {
   for (const row of rows) {
     if (!isAltegioMirrorPending(row)) continue;
     const isConsultation = await appointmentLinesAreConsultation(row.lines);
-    if (!shouldWriteJournalAppointmentToAltegio({ isConsultation })) continue;
+    if (!(await shouldMirrorJournalAppointmentToAltegio({ isConsultation }))) continue;
     tried += 1;
     const result = await pushAppointmentToAltegio(row.id);
     if (result.ok) ok += 1;
@@ -1273,7 +1300,7 @@ export async function updateAppointmentAttendanceFromKresco(input: {
 
   const isConsultation = await appointmentLinesAreConsultation(existing.lines || []);
   if (
-    shouldWriteJournalAppointmentToAltegio({ isConsultation }) &&
+    (await shouldMirrorJournalAppointmentToAltegio({ isConsultation })) &&
     existing.altegioRecordId &&
     existing.altegioRecordId > 0
   ) {
@@ -1338,7 +1365,7 @@ export async function cancelAppointmentFromKresco(appointmentId: string, actor?:
   // Збій Altegio скасування не блокує: у Kresco запис скасовано, в Altegio його прибере повтор.
   let deleteError: string | null = null;
   if (
-    shouldWriteJournalAppointmentToAltegio({ isConsultation }) &&
+    (await shouldMirrorJournalAppointmentToAltegio({ isConsultation })) &&
     existing.altegioRecordId &&
     existing.altegioRecordId > 0
   ) {
