@@ -100,7 +100,8 @@ function unwrapJson(raw: unknown): unknown {
     try {
       raw = JSON.parse(raw);
     } catch {
-      return null;
+      // Не JSON: на першому кроці — сміття, далі — вже розпакований рядок («chatId:id=waId»)
+      return i === 0 ? null : raw;
     }
     if (raw && typeof raw === "object" && "value" in (raw as object)) raw = (raw as { value: unknown }).value;
   }
