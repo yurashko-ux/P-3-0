@@ -541,7 +541,8 @@ model SalonAppointment {
 model SalonAppointmentParticipant {
   id             String  @id @default(uuid())
   appointmentId  String
-  altegioStaffId Int
+  /// Номер майстра Altegio, необов'язковий: головний — teamMemberId
+  altegioStaffId Int?
   /// Власний id учасника (TeamMember). Тригер БД заповнює з altegioStaffId.
   teamMemberId   String?
   staffName      String?
@@ -554,6 +555,7 @@ model SalonAppointmentParticipant {
   teamMember  TeamMember?      @relation("ParticipantTeamMember", fields: [teamMemberId], references: [id], onDelete: SetNull)
 
   @@unique([appointmentId, altegioStaffId])
+  @@unique([appointmentId, teamMemberId])
   @@index([appointmentId])
   @@index([altegioStaffId])
   @@index([teamMemberId])
@@ -616,6 +618,8 @@ model SalonAppointmentLine {
   discountPercent  Float   @default(0)
   /// JSON-масив altegioStaffId виконавців цього рядка (opt-out від команди запису)
   staffIdsJson     String?
+  /// JSON-масив id працівників Kresco (TeamMember) виконавців рядка. Тригер БД заповнює зі staffIdsJson.
+  teamMemberIdsJson String?
 
   appointment SalonAppointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
   service     SalonService?    @relation(fields: [serviceId], references: [id], onDelete: SetNull)
@@ -1126,7 +1130,8 @@ model FinanceReportArchive {
 /// Робочий день майстра. Нема рядка — вихідний. teamMemberId заповнює тригер БД.
 model TeamWorkDay {
   id             String      @id @default(uuid())
-  altegioStaffId Int
+  /// Номер майстра Altegio, необов'язковий: головний — teamMemberId
+  altegioStaffId Int?
   teamMemberId   String?
   kyivDay        String
   /// [{ from: "10:00", to: "20:00" }]
@@ -1136,6 +1141,7 @@ model TeamWorkDay {
   teamMember     TeamMember? @relation(fields: [teamMemberId], references: [id], onDelete: SetNull)
 
   @@unique([altegioStaffId, kyivDay])
+  @@unique([teamMemberId, kyivDay])
   @@index([kyivDay])
   @@index([teamMemberId])
   @@map("team_work_days")
