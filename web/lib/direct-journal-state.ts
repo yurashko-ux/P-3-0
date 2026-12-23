@@ -11,6 +11,9 @@ export type JournalAppointment = {
   staffName?: string | null;
   /** Товари чека: додаються лише після візиту, при створенні запису їх немає. */
   goodsTotal?: number;
+  /** Коли запис створено і де: справжня дата створення є лише в записів Kresco (імпорт з Altegio має дату імпорту). */
+  createdAt?: Date;
+  source?: string | null;
   lines: Array<{ title: string; cost: number; kind?: string | null }>;
 };
 
@@ -83,6 +86,132 @@ export function deriveDirectFieldsFromJournal(
     paidServiceDate: paid?.datetime ?? null,
     paidServiceAttended: paid ? attendedFromMark(paid.attendance, true) : null,
   };
+}
+
+/** Поля картки, які після перемикання на Kresco пише журнал (раніше — вебхук Altegio). */
+export type ExtendedCard = {
+  state: string | null;
+  consultationBookingDate: Date | null;
+  consultationMasterName: string | null;
+  consultationRecordCreatedAt: Date | null;
+  isOnlineConsultation: boolean;
+  signedUpForPaidService: boolean;
+  paidServiceRecordCreatedAt: Date | null;
+  paidServiceIsRebooking: boolean | null;
+  paidServiceVisitBreakdown: unknown;
+  serviceMasterName: string | null;
+  serviceMasterHistory: string | null;
+};
+
+const kyivDayOf = (d: Date) => d.toLocaleDateString("sv-SE", { timeZone: "Europe/Kyiv" });
+
+/**
+ * Решта полів картки з журналу — те, що зараз ставить вебхук Altegio. Використовується лише після перемикання.
+ * Стан: платний запис → послуги (нарощування / інші); інакше консультація: не прийшла / прийшла / перенесено / записана.
+ * Дату створення й «перезапис» беремо лише із записів Kresco: у записів з Altegio журнал знає тільки дату імпорту.
+ */
+export function planExtendedCardChanges(
+  card: ExtendedCard,
+  appointments: JournalAppointment[],
+  journal: JournalDirectFields,
+  now: Date = new Date(),
+): CardChange[] {
+  const changes: CardChange[] = [];
+  const set = (field: keyof ExtendedCard, to: unknown) => {
+    const from = card[field];
+    // Розбиття сум: порядок майстрів і полів не важливий
+    const norm = (v: unknown) =>
+      field === "paidServiceVisitBreakdown" && Array.isArray(v)
+        ? JSON.stringify(
+            (v as Array<{ masterName?: string; sumUAH?: number }>)
+              .map((b) => [String(b.masterName ?? ""), Math.round(Number(b.sumUAH) || 0)])
+              .sort(),
+          )
+        : JSON.stringify(v ?? null);
+    const same =
+      from instanceof Date && to instanceof Date
+        ? Math.abs(from.getTime() - to.getTime()) < 60_000
+        : norm(from) === norm(to);
+    if (!same) changes.push({ field, from, to });
+  };
+  const paidRows = appointments.filter(isPaid);
+  const consultRows = appointments.filter((a) => isConsultation(a) && !isPaid(a));
+  const paid = currentAppointment(paidRows, now);
+  const consultation = currentAppointment(consultRows, now);
+
+  // Консультація: онлайн, майстер(и) дня консультації, дата створення (лише Kresco)
+  if (consultation) {
+    const day = kyivDayOf(consultation.datetime);
+    const sameDay = consultRows.filter((a) => kyivDayOf(a.datetime) === day);
+    set("isOnlineConsultation", sameDay.some((a) => a.lines.some((l) => /консультаці/i.test(l.title) && /онлайн|online/i.test(l.title))));
+    const masters = [...new Set(sameDay.map((a) => a.staffName?.trim()).filter((n): n is string => !!n))];
+    if (masters.length > 0) set("consultationMasterName", masters.join(", "));
+    if (consultation.source === "kresco" && consultation.createdAt) set("consultationRecordCreatedAt", consultation.createdAt);
+  }
+
+  // Платний запис: «записався», розбиття сум по майстрах, дата створення й перезапис (лише Kresco)
+  if (paid && paid.attendance !== -1) {
+    set("signedUpForPaidService", true);
+    const day = kyivDayOf(paid.datetime);
+    const visit = paidRows.filter((a) => kyivDayOf(a.datetime) === day);
+    const byMaster = new Map<string, number>();
+    for (const a of visit) {
+      const name = a.staffName?.trim();
+      if (!name) continue;
+      // Послуги запису + товари з його чека (як у розбитті Altegio)
+      const sum = a.lines.reduce((acc, l) => acc + (Number(l.cost) || 0), 0) + (Number(a.goodsTotal) || 0);
+      byMaster.set(name, (byMaster.get(name) || 0) + sum);
+    }
+    // Майстра без суми (напр. безкоштовне капсулювання хвоста) у розбиття не пишемо — як вебхук
+    const breakdown = [...byMaster]
+      .map(([masterName, sumUAH]) => ({ masterName, sumUAH: Math.round(sumUAH) }))
+      .filter((b) => b.sumUAH > 0);
+    if (breakdown.length > 0) set("paidServiceVisitBreakdown", breakdown);
+    if (paid.source === "kresco" && paid.createdAt) {
+      set("paidServiceRecordCreatedAt", paid.createdAt);
+      const previous = paidRows
+        .filter((a) => a.datetime < paid.datetime && a.attendance === 1 && kyivDayOf(a.datetime) !== day)
+        .sort((a, b) => b.datetime.getTime() - a.datetime.getTime())[0];
+      set("paidServiceIsRebooking", previous ? kyivDayOf(previous.datetime) === kyivDayOf(paid.createdAt) : false);
+    }
+  }
+
+  // Стан. Неактивну базу (lifecycle) не чіпаємо, доки немає майбутнього запису.
+  let state: string | null = null;
+  // Стан — з пізнішої події: майбутній платний завжди головний; давній платний не перекриває нову консультацію
+  const paidLeads = paid != null && (consultation == null || paid.datetime >= now || paid.datetime >= consultation.datetime);
+  if (paid && paidLeads) {
+    state = determineStateFromServices(paid.lines) || "other-services";
+  } else if (consultation) {
+    const attended = journal.consultationAttended;
+    if (attended === false) state = "consultation-no-show";
+    else if (attended === true) state = "consultation";
+    else {
+      const prev = card.consultationBookingDate;
+      const moved = prev != null && !sameMinute(prev, consultation.datetime) && !sameKyivDay(prev, consultation.datetime);
+      const wasBooked = card.state === "consultation-booked" || card.state === "consultation-rescheduled";
+      state = moved && wasBooked ? "consultation-rescheduled" : card.state === "consultation-rescheduled" ? "consultation-rescheduled" : "consultation-booked";
+    }
+  }
+  const hasFuture = appointments.some((a) => a.datetime >= now);
+  if (state && !(card.state === "inactive" && !hasFuture)) set("state", state);
+
+  // Історія майстрів: дописуємо, коли змінюється майстер платного запису
+  const master = paid
+    ? [...new Set(paidRows.filter((a) => kyivDayOf(a.datetime) === kyivDayOf(paid.datetime)).map((a) => a.staffName?.trim()).filter((n): n is string => !!n))]
+    : [];
+  if (master.length > 0 && !master.some((n) => (card.serviceMasterName ?? "").includes(n))) {
+    let history: unknown[] = [];
+    try {
+      const parsed = card.serviceMasterHistory ? JSON.parse(card.serviceMasterHistory) : [];
+      if (Array.isArray(parsed)) history = parsed;
+    } catch {
+      history = [];
+    }
+    history.push({ kyivDay: kyivDayOf(paid!.datetime), masterName: master.join(", "), source: "journal", recordedAt: now.toISOString() });
+    set("serviceMasterHistory", JSON.stringify(history.slice(-50)));
+  }
+  return changes;
 }
 
 type FieldDiff = "journalNewer" | "cardNewer" | "attendance";
@@ -196,6 +325,8 @@ export async function syncDirectCardFromJournal(appointmentId: string, options?:
         datetime: true,
         attendance: true,
         staffName: true,
+        createdAt: true,
+        source: true,
         checkout: { select: { totalGoods: true, status: true } },
         lines: { select: { title: true, cost: true, service: { select: { kind: true } } } },
       },
@@ -203,6 +334,15 @@ export async function syncDirectCardFromJournal(appointmentId: string, options?:
     prisma.directClient.findUnique({
       where: { id: directClientId },
       select: {
+        state: true,
+        consultationMasterName: true,
+        consultationRecordCreatedAt: true,
+        isOnlineConsultation: true,
+        signedUpForPaidService: true,
+        paidServiceRecordCreatedAt: true,
+        paidServiceIsRebooking: true,
+        paidServiceVisitBreakdown: true,
+        serviceMasterHistory: true,
         consultationBookingDate: true,
         consultationAttended: true,
         paidServiceDate: true,
@@ -221,6 +361,8 @@ export async function syncDirectCardFromJournal(appointmentId: string, options?:
     datetime: a.datetime,
     attendance: a.attendance,
     staffName: a.staffName,
+    createdAt: a.createdAt,
+    source: a.source,
     goodsTotal: a.checkout && a.checkout.status !== "void" ? Number(a.checkout.totalGoods) || 0 : 0,
     lines: a.lines.map((l) => ({ title: l.title, cost: l.cost, kind: l.service?.kind })),
   }));
@@ -263,11 +405,32 @@ export async function syncDirectCardFromJournal(appointmentId: string, options?:
   if (cancelledConsultation) {
     changes.push({ field: "consultationCancelled", from: client.consultationCancelled, to: false });
   }
+  // Після перемикання на Kresco журнал — єдине джерело картки: дописуємо поля, які раніше ставив вебхук Altegio.
+  // До перемикання — без змін (ці поля пише вебхук).
+  const { isKrescoMaster } = await import("@/lib/kresco-mode");
+  let stateChange: CardChange | undefined;
+  if (await isKrescoMaster()) {
+    const taken = new Set(changes.map((c) => c.field));
+    for (const change of planExtendedCardChanges(card as ExtendedCard, journalRows, journal)) {
+      if (taken.has(change.field)) continue;
+      // Скасовано платний запис і іншого немає — «записався» не повертаємо
+      if (change.field === "signedUpForPaidService" && cancelledPaid && !journal.paidServiceDate) continue;
+      changes.push(change);
+      if (change.field === "state") stateChange = change;
+    }
+  }
   if (changes.length === 0) return { changes };
   const data: Record<string, unknown> = { updatedAt: client.updatedAt };
   for (const change of changes) data[change.field] = change.to;
   console.log("[direct-journal-state] Автооновлення картки з журналу", directClientId, JSON.stringify(changes));
   await prisma.directClient.update({ where: { id: directClientId }, data });
+  if (stateChange) {
+    // Історія станів (для статистики й KPI) — як робив вебхук
+    const { logStateChange } = await import("@/lib/direct-state-log");
+    await logStateChange(directClientId, String(stateChange.to), (stateChange.from as string | null) ?? null, "journal", {
+      appointmentId,
+    });
+  }
   return { changes };
 }
 
@@ -290,6 +453,8 @@ export async function compareDirectWithJournal(days: number, sampleLimit = 40, o
       datetime: true,
       attendance: true,
       staffName: true,
+      createdAt: true,
+      source: true,
       checkout: { select: { totalGoods: true, status: true } },
       lines: { select: { title: true, cost: true, service: { select: { kind: true } } } },
     },
@@ -301,6 +466,8 @@ export async function compareDirectWithJournal(days: number, sampleLimit = 40, o
       datetime: a.datetime,
       attendance: a.attendance,
       staffName: a.staffName,
+      createdAt: a.createdAt,
+      source: a.source,
       goodsTotal: a.checkout && a.checkout.status !== "void" ? Number(a.checkout.totalGoods) || 0 : 0,
       lines: a.lines.map((l) => ({ title: l.title, cost: l.cost, kind: l.service?.kind })),
     });
@@ -319,11 +486,20 @@ export async function compareDirectWithJournal(days: number, sampleLimit = 40, o
       paidServiceAttended: true,
       consultationCancelled: true,
       paidServiceCancelled: true,
-      state: true,
       serviceMasterName: true,
       paidServiceTotalCost: true,
       paidRecordsInHistoryCount: true,
       metricsBaseVisits: true,
+      state: true,
+      consultationMasterName: true,
+      consultationRecordCreatedAt: true,
+      isOnlineConsultation: true,
+      signedUpForPaidService: true,
+      paidServiceRecordCreatedAt: true,
+      paidServiceIsRebooking: true,
+      paidServiceVisitBreakdown: true,
+      serviceMasterHistory: true,
+
       updatedAt: true,
     },
   });
@@ -347,6 +523,8 @@ export async function compareDirectWithJournal(days: number, sampleLimit = 40, o
   };
   const detailSamples: Array<Record<string, unknown>> = [];
   const plan = { clients: 0, byField: {} as Record<string, number>, rows: [] as Array<Record<string, unknown>> };
+  /** Тінь: що журнал дописав би в картки після перемикання (поля вебхука). Нічого не пише. */
+  const extended = { clients: 0, byField: {} as Record<string, number>, statePairs: {} as Record<string, number>, rows: [] as Array<Record<string, unknown>> };
   const toApply: Array<{ id: string; updatedAt: Date; changes: CardChange[] }> = [];
   let matched = 0;
   for (const client of clients) {
@@ -362,6 +540,23 @@ export async function compareDirectWithJournal(days: number, sampleLimit = 40, o
     // -1 до дати візиту картка тримає як «скасовано», а не «не з'явився».
     const detail = deriveDirectDetailsFromJournal(byClient.get(client.id) ?? []);
     const changes = planCardChanges(client, journal, detail);
+    const ext = planExtendedCardChanges(client as ExtendedCard, byClient.get(client.id) ?? [], journal);
+    if (ext.length > 0) {
+      extended.clients += 1;
+      for (const change of ext) {
+        extended.byField[change.field] = (extended.byField[change.field] || 0) + 1;
+        if (change.field === "state") {
+          const key = `${change.from ?? "—"} → ${change.to}`;
+          extended.statePairs[key] = (extended.statePairs[key] || 0) + 1;
+        }
+      }
+      if (extended.rows.length < 200) {
+        extended.rows.push({
+          client: [client.lastName, client.firstName].filter(Boolean).join(" ") || client.instagramUsername,
+          changes: ext.filter((c) => c.field !== "serviceMasterHistory"),
+        });
+      }
+    }
     if (changes.length > 0) {
       plan.clients += 1;
       toApply.push({ id: client.id, updatedAt: client.updatedAt, changes });
@@ -441,5 +636,5 @@ export async function compareDirectWithJournal(days: number, sampleLimit = 40, o
       applied += 1;
     }
   }
-  return { applied, days, compared: clients.length, matched, counts, samples, details, detailSamples, plan };
+  return { applied, days, compared: clients.length, matched, counts, samples, details, detailSamples, plan, extended };
 }
