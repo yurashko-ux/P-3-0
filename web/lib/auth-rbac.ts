@@ -31,6 +31,7 @@ export type PermissionKey =
   | "warehouseDeleteDocs"
   | "journalSection"
   | "teamSection"
+  | "teamPayouts"
   | "financeDocsSection"
   | "financeOperationsSection"
   | "cashSection"
@@ -74,6 +75,7 @@ const DEFAULT_PERMISSIONS: Permissions = {
   warehouseDeleteDocs: "none",
   journalSection: "edit",
   teamSection: "edit",
+  teamPayouts: "edit",
   financeDocsSection: "edit",
   financeOperationsSection: "edit",
   cashSection: "edit",
@@ -196,6 +198,10 @@ export async function getAuthContext(req: Request): Promise<AuthContext | null> 
     // Бізнес-процеси створює власник: посада бачить розділ лише після явної галочки.
     if (!("businessProcessesSection" in p)) {
       permissions.businessProcessesSection = "none";
+    }
+    // Виплати ЗП: посада без явного налаштування отримує те саме, що має на розділ Команда.
+    if (!("teamPayouts" in p)) {
+      permissions.teamPayouts = permissions.teamSection ?? "edit";
     }
   }
 

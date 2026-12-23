@@ -364,9 +364,9 @@ model DirectMaster {
   updatedAt        DateTime @updatedAt
 
   // Зв'язок з клієнтами
-  clients DirectClient[]
+  clients           DirectClient[]
   salonAppointments SalonAppointment[]
-  teamMember TeamMember?
+  teamMember        TeamMember?
 
   @@index([role])
   @@index([isActive])
@@ -487,38 +487,38 @@ model SalonServiceAltegioLink {
 
 /// Журнал запису Kresco. Dual-write з Altegio до повного cutover.
 model SalonAppointment {
-  id              String    @id @default(uuid())
-  altegioRecordId Int?      @unique
-  altegioVisitId  Int?
-  directClientId  String?
-  altegioClientId Int?
-  masterId        String?
-  altegioStaffId  Int?
+  id                 String   @id @default(uuid())
+  altegioRecordId    Int?     @unique
+  altegioVisitId     Int?
+  directClientId     String?
+  altegioClientId    Int?
+  masterId           String?
+  altegioStaffId     Int?
   /// Власний id майстра (TeamMember). Тригер БД заповнює з altegioStaffId.
   teamMemberId       String?
-  staffName       String?
-  clientName      String?
-  clientPhone     String?
-  datetime        DateTime
-  seanceLength    Int       @default(3600)
-  attendance      Int?
-  comment         String?
+  staffName          String?
+  clientName         String?
+  clientPhone        String?
+  datetime           DateTime
+  seanceLength       Int      @default(3600)
+  attendance         Int?
+  comment            String?
   /// synced | pending | sync_error | deleted
-  status          String    @default("pending")
-  syncError       String?
+  status             String   @default("pending")
+  syncError          String?
   /// kresco | altegio
-  source          String    @default("altegio")
+  source             String   @default("altegio")
   /// Номер запису, створеного в Kresco: 00001 і далі за часом створення.
-  krescoRecordNumber Int?   @unique
-  kyivDay         String
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  krescoRecordNumber Int?     @unique
+  kyivDay            String
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
-  directClient DirectClient?          @relation(fields: [directClientId], references: [id], onDelete: SetNull)
-  master       DirectMaster?          @relation(fields: [masterId], references: [id], onDelete: SetNull)
+  directClient         DirectClient?                 @relation(fields: [directClientId], references: [id], onDelete: SetNull)
+  master               DirectMaster?                 @relation(fields: [masterId], references: [id], onDelete: SetNull)
   teamMember           TeamMember?                   @relation("AppointmentTeamMember", fields: [teamMemberId], references: [id], onDelete: SetNull)
-  lines        SalonAppointmentLine[]
-  checkout     SalonCheckout?
+  lines                SalonAppointmentLine[]
+  checkout             SalonCheckout?
   depositLedgerEntries ClientDepositLedgerEntry[]
   participants         SalonAppointmentParticipant[]
   goodLines            SalonAppointmentGoodLine[]
@@ -562,20 +562,20 @@ model SalonAppointmentParticipant {
 
 /// Товари в записі (до/разом із касою). Списання зі складу — при checkout.
 model SalonAppointmentGoodLine {
-  id            String @id @default(uuid())
+  id            String  @id @default(uuid())
   appointmentId String
   productId     String
   storageId     String
   title         String
-  quantity      Float  @default(1)
-  salePrice     Float  @default(0)
+  quantity      Float   @default(1)
+  salePrice     Float   @default(0)
   altegioGoodId Int?
   /// JSON-масив altegioStaffId продавців цього рядка (opt-out від команди запису)
   staffIdsJson  String?
 
-  appointment SalonAppointment  @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
-  product     WarehouseProduct  @relation(fields: [productId], references: [id], onDelete: Restrict)
-  storage     WarehouseStorage  @relation(fields: [storageId], references: [id], onDelete: Restrict)
+  appointment SalonAppointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  product     WarehouseProduct @relation(fields: [productId], references: [id], onDelete: Restrict)
+  storage     WarehouseStorage @relation(fields: [storageId], references: [id], onDelete: Restrict)
 
   @@index([appointmentId])
   @@index([productId])
@@ -645,10 +645,10 @@ model SalonCheckout {
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 
-  appointment       SalonAppointment       @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
-  warehouseDocument WarehouseDocument?     @relation(fields: [warehouseDocumentId], references: [id], onDelete: SetNull)
-  payments          SalonCheckoutPayment[]
-  goodLines         SalonCheckoutGoodLine[]
+  appointment          SalonAppointment           @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  warehouseDocument    WarehouseDocument?         @relation(fields: [warehouseDocumentId], references: [id], onDelete: SetNull)
+  payments             SalonCheckoutPayment[]
+  goodLines            SalonCheckoutGoodLine[]
   depositLedgerEntries ClientDepositLedgerEntry[]
 
   @@index([altegioRecordId])
@@ -661,14 +661,14 @@ model SalonCheckout {
 /// Власний довідник рахунків Kresco (каси, ФОП). altegioAccountId — лише для імпорту з Altegio.
 /// Нові рахунки з Altegio додає тригер БД при записі оплати, документа чи касовки.
 model FinanceAccount {
-  id             String   @id @default(uuid())
+  id               String    @id @default(uuid())
   altegioAccountId Int?      @unique
-  title       String
+  title            String
   /// cash | bank
   kind             String    @default("bank")
   currencyCode     String    @default("UAH")
   archivedAt       DateTime?
-  createdAt DateTime @default(now())
+  createdAt        DateTime  @default(now())
   updatedAt        DateTime  @default(now()) @updatedAt
 
   checkoutPayments SalonCheckoutPayment[]
@@ -714,27 +714,27 @@ model SalonCheckoutPayment {
 
 /// Вхідний платіж Kresco. Ланцюжок фіксується в момент збереження і далі не перераховується з картки клієнта.
 model FinanceOperation {
-  id                      String   @id @default(uuid())
-  kyivDay                 String
-  amount                  Float
+  id                     String    @id @default(uuid())
+  kyivDay                String
+  amount                 Float
   /// cash | card | deposit
-  method                  String
-  appointmentId           String?
-  directClientId          String?
-  clientName              String?
+  method                 String
+  appointmentId          String?
+  directClientId         String?
+  clientName             String?
   /// Instagram на момент оплати — хто платив, навіть якщо картку потім перейменують
-  clientInstagram         String?
+  clientInstagram        String?
   /// agency_1 | agency_2 | organic — зріз leadAgency на момент оплати
-  leadAgency              String?
-  consultationAt          DateTime?
-  consultationMasterId    String?
-  consultationMasterName  String?
-  createdByUserId         String?
-  createdByName           String?
-  createdAt               DateTime @default(now())
+  leadAgency             String?
+  consultationAt         DateTime?
+  consultationMasterId   String?
+  consultationMasterName String?
+  createdByUserId        String?
+  createdByName          String?
+  createdAt              DateTime  @default(now())
 
-  appointment  SalonAppointment?       @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
-  directClient DirectClient?           @relation(fields: [directClientId], references: [id], onDelete: SetNull)
+  appointment  SalonAppointment?      @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
+  directClient DirectClient?          @relation(fields: [directClientId], references: [id], onDelete: SetNull)
   lines        FinanceOperationLine[]
 
   @@index([kyivDay])
@@ -747,17 +747,17 @@ model FinanceOperation {
 
 /// Зріз послуги запису на момент оплати. Якщо на рядку кілька людей — кожному повна сума рядка.
 model FinanceOperationLine {
-  id             String @id @default(uuid())
+  id             String  @id @default(uuid())
   operationId    String
   title          String
-  amount         Float  @default(0)
+  amount         Float   @default(0)
   staffName      String?
   altegioStaffId Int?
   /// Власний id виконавця (TeamMember). Тригер БД заповнює з altegioStaffId.
   teamMemberId   String?
-  sortOrder      Int    @default(0)
+  sortOrder      Int     @default(0)
 
-  operation FinanceOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
+  operation  FinanceOperation @relation(fields: [operationId], references: [id], onDelete: Cascade)
   teamMember TeamMember?      @relation("OperationLineTeamMember", fields: [teamMemberId], references: [id], onDelete: SetNull)
 
   @@index([operationId])
@@ -768,24 +768,24 @@ model FinanceOperationLine {
 
 /// Товар / волосся в чеку каси (не змішуємо з SalonAppointmentLine).
 model SalonCheckoutGoodLine {
-  id             String @id @default(uuid())
-  checkoutId     String
-  productId      String
-  storageId      String
-  title          String
-  quantity       Float  @default(1)
-  salePrice      Float  @default(0)
+  id            String @id @default(uuid())
+  checkoutId    String
+  productId     String
+  storageId     String
+  title         String
+  quantity      Float  @default(1)
+  salePrice     Float  @default(0)
   /// Собівартість за одиницю на момент продажу. null — у картці товару її не було.
-  costPerUnit    Float?
+  costPerUnit   Float?
   /// Волосся: ціна закупівлі в $ на момент продажу (costPerUnit = costUsd × fxRateUsdUah).
-  costUsd        Float?
+  costUsd       Float?
   /// Волосся: робочий курс USD дня продажу, за яким зафіксовано costPerUnit.
-  fxRateUsdUah   Float?
-  altegioGoodId  Int?
+  fxRateUsdUah  Float?
+  altegioGoodId Int?
 
-  checkout SalonCheckout     @relation(fields: [checkoutId], references: [id], onDelete: Cascade)
-  product  WarehouseProduct  @relation(fields: [productId], references: [id], onDelete: Restrict)
-  storage  WarehouseStorage  @relation(fields: [storageId], references: [id], onDelete: Restrict)
+  checkout SalonCheckout    @relation(fields: [checkoutId], references: [id], onDelete: Cascade)
+  product  WarehouseProduct @relation(fields: [productId], references: [id], onDelete: Restrict)
+  storage  WarehouseStorage @relation(fields: [storageId], references: [id], onDelete: Restrict)
 
   @@index([checkoutId])
   @@index([productId])
@@ -797,27 +797,27 @@ model SalonCheckoutGoodLine {
 
 /// Особистий рахунок клієнта (дзеркало Altegio deposit).
 model ClientDepositAccount {
-  id               String   @id @default(uuid())
+  id               String    @id @default(uuid())
   directClientId   String?
   altegioClientId  Int?
-  altegioDepositId Int?     @unique
-  title            String   @default("Особистий рахунок")
-  balance          Float    @default(0)
+  altegioDepositId Int?      @unique
+  title            String    @default("Особистий рахунок")
+  balance          Float     @default(0)
   /// Контрольний залишок з нічного знімка Altegio. Реєстр звіряється з ним, сам реєстр знімок не міняє.
   altegioBalance   Float?
   altegioBalanceAt DateTime?
-  blocked          Boolean  @default(false)
-  isActive         Boolean  @default(true)
+  blocked          Boolean   @default(false)
+  isActive         Boolean   @default(true)
   /// kresco | altegio_import
-  source           String   @default("altegio_import")
+  source           String    @default("altegio_import")
   /// synced | pending | drift | sync_error
-  syncStatus       String   @default("pending")
+  syncStatus       String    @default("pending")
   syncError        String?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
-  directClient DirectClient?           @relation(fields: [directClientId], references: [id], onDelete: SetNull)
-  ledger       ClientDepositLedgerEntry[]
+  directClient     DirectClient?              @relation(fields: [directClientId], references: [id], onDelete: SetNull)
+  ledger           ClientDepositLedgerEntry[]
   checkoutPayments SalonCheckoutPayment[]
 
   @@index([directClientId])
@@ -829,26 +829,26 @@ model ClientDepositAccount {
 
 /// Рух по завдатку: поповнення / списання / імпорт / коригування.
 model ClientDepositLedgerEntry {
-  id                    String   @id @default(uuid())
-  accountId             String
+  id                 String   @id @default(uuid())
+  accountId          String
   /// topup | spend | import_snapshot | adjust
-  kind                  String
-  amount                Float
-  balanceAfter          Float
-  salonAppointmentId    String?
-  salonCheckoutId       String?
-  altegioDocumentId     Int?
-  altegioDepositTxId    Int?     @unique
-  altegioPaymentTxId    Int?
-  kyivDay               String
-  comment               String?
-  createdBy             String?
+  kind               String
+  amount             Float
+  balanceAfter       Float
+  salonAppointmentId String?
+  salonCheckoutId    String?
+  altegioDocumentId  Int?
+  altegioDepositTxId Int?     @unique
+  altegioPaymentTxId Int?
+  kyivDay            String
+  comment            String?
+  createdBy          String?
   /// kresco | altegio
-  source                String   @default("kresco")
+  source             String   @default("kresco")
   /// synced | pending | sync_error
-  syncStatus            String   @default("synced")
-  createdAt             DateTime @default(now())
-  updatedAt             DateTime @updatedAt
+  syncStatus         String   @default("synced")
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   account     ClientDepositAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
   appointment SalonAppointment?    @relation(fields: [salonAppointmentId], references: [id], onDelete: SetNull)
@@ -866,21 +866,21 @@ model ClientDepositLedgerEntry {
 /// ===== Фінанси (етап 6): документи прихід/розхід/переказ з dual-write в Altegio =====
 
 model FinanceDocument {
-  id                          String   @id @default(uuid())
+  id                          String          @id @default(uuid())
   /// income | expense | transfer
   type                        String
   /// pending | posted | sync_error | void
-  status                      String   @default("pending")
+  status                      String          @default("pending")
   /// pending | synced | error
-  syncStatus                  String   @default("pending")
+  syncStatus                  String          @default("pending")
   syncError                   String?
   /// kresco | altegio_import
-  source                      String   @default("kresco")
+  source                      String          @default("kresco")
   title                       String?
   /// Гривневий еквівалент; для валютного документа — за робочим курсом дня або фактом обміну
   amountUah                   Float
   /// UAH | USD | EUR — валюта рахунку accountId
-  currency                    String   @default("UAH")
+  currency                    String          @default("UAH")
   /// Сума у валюті рахунку; для гривні порожньо
   amountFx                    Float?
   /// Для transfer — валюта рахунку призначення
@@ -888,7 +888,7 @@ model FinanceDocument {
   /// Для transfer — сума у валюті рахунку призначення; для гривні порожньо
   counterAmountFx             Float?
   kyivDay                     String
-  occurredAt                  DateTime @default(now())
+  occurredAt                  DateTime        @default(now())
   /// Altegio account id (каса/ФОП)
   accountId                   Int
   accountTitle                String?
@@ -912,11 +912,11 @@ model FinanceDocument {
   supplierName                String?
   /// Прийомка складу, за яку ця оплата (створена проведенням або прив'язана як передоплата)
   warehouseDocumentId         String?
-  createdAt                   DateTime @default(now())
-  updatedAt                   DateTime @updatedAt
+  createdAt                   DateTime        @default(now())
+  updatedAt                   DateTime        @updatedAt
 
-  bankPaymentMatch            BankAltegioPaymentMatch?
-  automaticExpense            BankAutomaticAltegioExpense?
+  bankPaymentMatch BankAltegioPaymentMatch?
+  automaticExpense BankAutomaticAltegioExpense?
 
   @@index([type])
   @@index([status])
@@ -931,27 +931,27 @@ model FinanceDocument {
 
 // Джерело ліда: знак у першому вхідному повідомленні, органіка або сайт.
 model LeadSource {
-  id        String   @id @default(uuid())
-  code      String   @unique
-  name      String
+  id                String   @id @default(uuid())
+  code              String   @unique
+  name              String
   /// Один знак біля хмарки. Порожньо для органіки і сайту.
   /// Емодзі в тексті першого повідомлення — окремо, їх може бути кілька (LeadSourceEmoji).
-  mark      String?
+  mark              String?
   /// ads | organic | website | offline
-  kind      String
+  kind              String
   /// Офлайн (QR): порядковий номер у центрі QR і в посиланні /q/<номер>. Лише для kind = offline.
-  qrNumber  Int?     @unique
+  qrNumber          Int?     @unique
   /// Офлайн (QR): хто отримує комісію (адміністратор готелю) і відсоток від чека першого візиту клієнта
   contactName       String?
   commissionPercent Float?
-  enabled   Boolean  @default(true)
+  enabled           Boolean  @default(true)
   /// Приховано зі списку вибору (напр. у ручному призначенні джерела для лідів без ad_id).
   /// Не впливає на вже проставлені ліди і статистику — лише на видимість у дропдаунах.
   /// Органіку приховати не можна (завжди потрібна як дефолт).
-  hidden    Boolean  @default(false)
-  sortOrder Int      @default(0)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  hidden            Boolean  @default(false)
+  sortOrder         Int      @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
   adIds  LeadSourceAdId[]
   emojis LeadSourceEmoji[]
@@ -998,17 +998,17 @@ model LeadSourceEmoji {
 /// Прив'язка робиться один раз на кожне НОВЕ оголошення (не на кожну кампанію й не на кожне повідомлення) —
 /// надалі всі ліди з того самого оголошення визначаються автоматично.
 model LeadSourceAdId {
-  id          String   @id @default(uuid())
-  adId        String   @unique
+  id           String   @id @default(uuid())
+  adId         String   @unique
   /// Назва оголошення з ads_context_data.ad_title (якщо Meta її присилає) — для розпізнавання в UI.
-  adTitle     String?
+  adTitle      String?
   /// null = ще не призначено («нерозпізнане оголошення»)
-  sourceCode  String?
+  sourceCode   String?
   /// Instagram-юзернейм останньої людини, яка прийшла з цього ad_id (лише орієнтир в UI,
   /// навіть якщо DirectClient.leadAdId не проставився — напр. для вже знайомого контакту).
   lastUsername String?
-  firstSeenAt DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  firstSeenAt  DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   source LeadSource? @relation(fields: [sourceCode], references: [code], onDelete: SetNull)
 
@@ -1030,7 +1030,7 @@ model DirectMessage {
   createdAt    DateTime @default(now())
 
   // Зв'язок з клієнтом
-  client DirectClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  client DirectClient         @relation(fields: [clientId], references: [id], onDelete: Cascade)
   media  DirectMessageMedia[]
 
   @@index([clientId])
@@ -1061,26 +1061,26 @@ model DirectMessageMedia {
 
 // Користувачі системи (для RBAC і аудиту)
 model AppUser {
-  id             String   @id @default(uuid())
-  name           String // Ім'я
-  login          String   @unique // Логін для входу
-  passwordHash   String // Хеш пароля (bcrypt)
-  phone             String? // Телефон
-  telegramUsername  String? // Telegram username (без @)
-  telegramUserId    BigInt? // Telegram user ID (для Login Widget)
-  telegramChatId BigInt? // Telegram chat ID (якщо прив'язано)
-  functionId     String? // Посада/функція
-  isActive       Boolean  @default(true)
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id               String   @id @default(uuid())
+  name             String // Ім'я
+  login            String   @unique // Логін для входу
+  passwordHash     String // Хеш пароля (bcrypt)
+  phone            String? // Телефон
+  telegramUsername String? // Telegram username (без @)
+  telegramUserId   BigInt? // Telegram user ID (для Login Widget)
+  telegramChatId   BigInt? // Telegram chat ID (якщо прив'язано)
+  functionId       String? // Посада/функція
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
   function Function? @relation(fields: [functionId], references: [id], onDelete: SetNull)
 
   // Клієнти, які цей користувач останнім редагував
   clientsLastModified DirectClient[]         @relation("DirectClientLastModifiedBy")
   auditLogs           DirectClientAuditLog[]
-  teamMember          TeamMember?  @relation("TeamMemberLogin")
-  hiddenTeamMembers   TeamMember[] @relation("TeamMemberHiddenBy")
+  teamMember          TeamMember?            @relation("TeamMemberLogin")
+  hiddenTeamMembers   TeamMember[]           @relation("TeamMemberHiddenBy")
 
   @@index([login])
   @@index([telegramUserId])
@@ -1148,7 +1148,7 @@ model TeamPayScheme {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  members TeamMember[]
+  members     TeamMember[]
   schemeLinks TeamMemberScheme[]
 
   @@index([kind])
@@ -1175,34 +1175,34 @@ model TeamMemberScheme {
 
 /// Картка людини салону (не замінює DirectMaster / AppUser).
 model TeamMember {
-  id               String   @id @default(uuid())
-  name             String
+  id                String    @id @default(uuid())
+  name              String
   /// master | assistant | admin | direct | other
-  salonRole        String   @default("other")
-  altegioStaffId   Int?     @unique
-  directMasterId   String?  @unique
-  appUserId        String?  @unique
-  paySchemeId      String?
-  phone            String?
+  salonRole         String    @default("other")
+  altegioStaffId    Int?      @unique
+  directMasterId    String?   @unique
+  appUserId         String?   @unique
+  paySchemeId       String?
+  phone             String?
   /// Нік Instagram без @ (напр. halyna.maksymiv) — для аватарки через ManyChat/KV
   instagramUsername String?
-  telegramUsername String?
-  telegramChatId   BigInt?
-  isActive         Boolean  @default(true)
-  order            Int      @default(0)
+  telegramUsername  String?
+  telegramChatId    BigInt?
+  isActive          Boolean   @default(true)
+  order             Int       @default(0)
   /// Звільнений: не видаляємо картку, прибираємо зі списків CRM.
-  hiddenAt         DateTime?
-  hiddenByUserId   String?
+  hiddenAt          DateTime?
+  hiddenByUserId    String?
   /// Імʼя того, хто приховав, на момент дії.
-  hiddenByName     String?
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  hiddenByName      String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 
-  directMaster DirectMaster?  @relation(fields: [directMasterId], references: [id], onDelete: SetNull)
-  appUser      AppUser?       @relation("TeamMemberLogin", fields: [appUserId], references: [id], onDelete: SetNull)
-  hiddenByUser AppUser?       @relation("TeamMemberHiddenBy", fields: [hiddenByUserId], references: [id], onDelete: SetNull)
-  payScheme    TeamPayScheme? @relation(fields: [paySchemeId], references: [id], onDelete: SetNull)
-  schemeLinks  TeamMemberScheme[]
+  directMaster              DirectMaster?                 @relation(fields: [directMasterId], references: [id], onDelete: SetNull)
+  appUser                   AppUser?                      @relation("TeamMemberLogin", fields: [appUserId], references: [id], onDelete: SetNull)
+  hiddenByUser              AppUser?                      @relation("TeamMemberHiddenBy", fields: [hiddenByUserId], references: [id], onDelete: SetNull)
+  payScheme                 TeamPayScheme?                @relation(fields: [paySchemeId], references: [id], onDelete: SetNull)
+  schemeLinks               TeamMemberScheme[]
   /// Кого ця людина бачить у журналі бота (вона — переглядач)
   journalVisibilityAsViewer TeamMemberJournalVisibility[] @relation("JournalVisibilityViewer")
   /// Хто бачить цю людину у своєму журналі бота (вона — ціль)
@@ -1211,6 +1211,7 @@ model TeamMember {
   workDays                  TeamWorkDay[]
   appointmentRoles          SalonAppointmentParticipant[] @relation("ParticipantTeamMember")
   financeOperationLines     FinanceOperationLine[]        @relation("OperationLineTeamMember")
+  payEntries                TeamPayEntry[]
 
   @@index([salonRole])
   @@index([isActive])
@@ -1223,6 +1224,39 @@ model TeamMember {
 
 /// Налаштування видимості журналу в Telegram-боті /master: viewer бачить записи target.
 /// Ручний список (не роль, не автоматика) — заповнюється чекбоксами в адмінці «Команда».
+/// Розрахунки із зарплати: виплати, премії, утримання, залишок на старт.
+/// Борг салону працівнику = старт + нараховано зі схем + премії − утримання − виплати.
+model TeamPayEntry {
+  id                   String    @id @default(uuid())
+  teamMemberId         String
+  /// opening | payout | bonus | deduction
+  kind                 String
+  /// Завжди додатна; для opening — зі знаком (мінус = переплата працівнику)
+  amountUah            Float
+  kyivDay              String
+  comment              String?
+  /// Виплата документом Kresco (Каса або банк)
+  financeDocumentId    String?   @unique
+  /// Виплата, внесена в Altegio і підтягнута фіноперацією
+  altegioTransactionId String?   @unique
+  /// Документ створено цим записом (скасування виплати скасовує й документ)
+  ownsDocument         Boolean   @default(false)
+  /// Рахунок виплати на момент запису (для показу)
+  accountTitle         String?
+  createdByUserId      String?
+  createdByName        String?
+  voidedAt             DateTime?
+  voidedByName         String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  teamMember TeamMember @relation(fields: [teamMemberId], references: [id], onDelete: Cascade)
+
+  @@index([teamMemberId, kyivDay])
+  @@index([kind])
+  @@map("team_pay_entries")
+}
+
 model TeamMemberJournalVisibility {
   id        String   @id @default(uuid())
   viewerId  String
@@ -1278,29 +1312,29 @@ model FinanceWarehouseBalanceSnapshot {
 // Щоденний знімок обігових коштів для графіка дашборду (cron увечері, один рядок на день Europe/Kyiv).
 // Суми — у рідних валютах, курс — робочий курс дня; підсумок у доларах рахується при записі.
 model WorkingCapitalSnapshot {
-  id          String   @id @default(uuid())
-  kyivDay     String   @unique
-  usdRate     Float
-  eurRate     Float
+  id              String   @id @default(uuid())
+  kyivDay         String   @unique
+  usdRate         Float
+  eurRate         Float
   /// Волосся: доларова собівартість + гривнева (переведена в $ за курсом дня)
-  hairUsd     Float    @default(0)
+  hairUsd         Float    @default(0)
   /// Товари на продаж (без витратних матеріалів), грн
-  goodsUah    Float    @default(0)
-  cashUah     Float    @default(0)
-  cashUsd     Float    @default(0)
-  cashEur     Float    @default(0)
+  goodsUah        Float    @default(0)
+  cashUah         Float    @default(0)
+  cashUsd         Float    @default(0)
+  cashEur         Float    @default(0)
   /// Рахунки ФОП (monobank), разом з еквайрингом
-  bankUah     Float    @default(0)
-  bankUsd     Float    @default(0)
-  bankEur     Float    @default(0)
+  bankUah         Float    @default(0)
+  bankUsd         Float    @default(0)
+  bankEur         Float    @default(0)
   /// Завдатки клієнтів — чужі гроші
-  depositsUah Float    @default(0)
+  depositsUah     Float    @default(0)
   /// Борг постачальникам за прийомки в борг, $
-  supplierDebtUsd Float  @default(0)
-  totalUsd    Float
-  ownUsd      Float
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  supplierDebtUsd Float    @default(0)
+  totalUsd        Float
+  ownUsd          Float
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
 
   @@map("working_capital_snapshots")
 }
@@ -1332,7 +1366,7 @@ model SupplierPayment {
 
 // Підключення до банку (один токен monobank = одне підключення)
 model BankConnection {
-  id         String   @id @default(uuid())
+  id         String    @id @default(uuid())
   provider   String // 'monobank'
   name       String // Назва підключення (введена користувачем)
   token      String // Токен API (зберігати обережно; не віддавати на клієнт)
@@ -1341,8 +1375,8 @@ model BankConnection {
   clientId   String? // clientId з monobank
   /// Призупинено: вебхук знято, нові платежі й баланси з monobank не тягнемо; історія лишається
   pausedAt   DateTime?
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
 
   accounts BankAccount[]
 
@@ -1352,10 +1386,10 @@ model BankConnection {
 
 // Рахунок у межах підключення (синхронізація з client-info)
 model BankAccount {
-  id                             String    @id @default(uuid())
+  id                             String          @id @default(uuid())
   connectionId                   String
   externalId                     String // id рахунку в monobank
-  balance                        BigInt    @default(0) // Баланс в мінімальних одиницях (копійки)
+  balance                        BigInt          @default(0) // Баланс в мінімальних одиницях (копійки)
   /// Коли востаннє оновлено поточний баланс Monobank (client-info / webhook / sync).
   balanceUpdatedAt               DateTime?
   altegioAccountId               String?
@@ -1373,15 +1407,15 @@ model BankAccount {
   ytdIncomingManualThroughDate   DateTime?
   fopAnnualTurnoverLimitKop      BigInt?
   altegioSyncError               String?
-  currencyCode                   Int       @default(980) // 980 = UAH
+  currencyCode                   Int             @default(980) // 980 = UAH
   type                           String? // 'black' | 'fop' | ...
   iban                           String?
   maskedPan                      String? // Маска картки або перший номер з maskedPan[]
   sendId                         String? // sendId з API
   cashbackType                   String?
-  includeInOperationsTable       Boolean   @default(true) // чи показувати операції цього рахунку в таблиці Банк
-  createdAt                      DateTime  @default(now())
-  updatedAt                      DateTime  @updatedAt
+  includeInOperationsTable       Boolean         @default(true) // чи показувати операції цього рахунку в таблиці Банк
+  createdAt                      DateTime        @default(now())
+  updatedAt                      DateTime        @updatedAt
 
   connection               BankConnection                @relation(fields: [connectionId], references: [id], onDelete: Cascade)
   statements               BankStatementItem[]
@@ -1418,11 +1452,11 @@ model BankStatementItem {
   paymentsHiddenAt            DateTime?
   createdAt                   DateTime  @default(now())
 
-  account               BankAccount                @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  altegioPaymentMatch   BankAltegioPaymentMatch?
-  altegioPendingPayment BankAltegioPendingPayment?
-  altegioIncomingMatch  BankAltegioIncomingMatch?
-  altegioDepositMatch   BankAltegioDepositMatch?
+  account                 BankAccount                  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  altegioPaymentMatch     BankAltegioPaymentMatch?
+  altegioPendingPayment   BankAltegioPendingPayment?
+  altegioIncomingMatch    BankAltegioIncomingMatch?
+  altegioDepositMatch     BankAltegioDepositMatch?
   automaticAltegioExpense BankAutomaticAltegioExpense?
 
   @@unique([accountId, externalId])
@@ -1457,10 +1491,10 @@ model AltegioFinanceTransaction {
   createdAt                   DateTime @default(now())
   updatedAt                   DateTime @updatedAt
 
-  bankPaymentMatch BankAltegioPaymentMatch?
-  incomingBankMatches BankAltegioIncomingMatch[]
+  bankPaymentMatch         BankAltegioPaymentMatch?
+  incomingBankMatches      BankAltegioIncomingMatch[]
   automaticAltegioExpenses BankAutomaticAltegioExpense[]
-  encashmentConfirmations EncashmentConfirmation[]
+  encashmentConfirmations  EncashmentConfirmation[]
 
   @@unique([companyId, altegioId])
   @@index([companyId])
@@ -1530,18 +1564,18 @@ model AltegioFinanceSyncState {
 
 /// Каталог клієнтів Altegio. Не створює лідів Direct і не перезаписує картку.
 model AltegioClientArchive {
-  id               String    @id @default(uuid())
-  companyId        String
-  altegioClientId  Int
-  name             String?
-  phone            String?
-  email            String?
-  spent            Float?
-  visits           Int?
-  lastVisitAt      DateTime?
-  directClientId   String?
-  rawData          Json?
-  syncedAt         DateTime  @default(now())
+  id              String    @id @default(uuid())
+  companyId       String
+  altegioClientId Int
+  name            String?
+  phone           String?
+  email           String?
+  spent           Float?
+  visits          Int?
+  lastVisitAt     DateTime?
+  directClientId  String?
+  rawData         Json?
+  syncedAt        DateTime  @default(now())
 
   directClient DirectClient? @relation(fields: [directClientId], references: [id], onDelete: SetNull)
 
@@ -1612,15 +1646,15 @@ model AltegioArchiveCursor {
 
 /// Звірка місяця: скільки віддав Altegio і скільки лежить в архіві.
 model AltegioArchiveMonthCheck {
-  id         String   @id @default(uuid())
-  companyId  String
-  kyivMonth  String
-  kind       String
-  apiCount   Int      @default(0)
-  dbCount    Int      @default(0)
-  dbAmount   Float    @default(0)
-  note       String?
-  checkedAt  DateTime @default(now())
+  id        String   @id @default(uuid())
+  companyId String
+  kyivMonth String
+  kind      String
+  apiCount  Int      @default(0)
+  dbCount   Int      @default(0)
+  dbAmount  Float    @default(0)
+  note      String?
+  checkedAt DateTime @default(now())
 
   @@unique([companyId, kyivMonth, kind])
   @@index([companyId])
@@ -1689,20 +1723,20 @@ model BankAltegioPaymentMatch {
 
 // Зведення вхідних банківських платежів з Altegio (безготівка).
 model BankAltegioIncomingMatch {
-  id                           String   @id @default(uuid())
-  bankStatementItemId          String   @unique
-  kyivDay                      String
-  status                       String   @default("auto_matched") // auto_matched | manual_matched
-  matchType                    String   @default("account_total") // account_total | acquiring_fee
-  matchedAt                    DateTime
-  matchedBy                    String?
-  reviewNote                   String?
+  id                            String   @id @default(uuid())
+  bankStatementItemId           String   @unique
+  kyivDay                       String
+  status                        String   @default("auto_matched") // auto_matched | manual_matched
+  matchType                     String   @default("account_total") // account_total | acquiring_fee
+  matchedAt                     DateTime
+  matchedBy                     String?
+  reviewNote                    String?
   acquiringExpenseTransactionId String?
-  reconciliationNumber         Int?     @unique
-  createdAt                    DateTime @default(now())
-  updatedAt                    DateTime @updatedAt
+  reconciliationNumber          Int?     @unique
+  createdAt                     DateTime @default(now())
+  updatedAt                     DateTime @updatedAt
 
-  bankStatementItem          BankStatementItem          @relation(fields: [bankStatementItemId], references: [id], onDelete: Cascade)
+  bankStatementItem           BankStatementItem          @relation(fields: [bankStatementItemId], references: [id], onDelete: Cascade)
   acquiringExpenseTransaction AltegioFinanceTransaction? @relation(fields: [acquiringExpenseTransactionId], references: [id], onDelete: SetNull)
 
   @@index([kyivDay])
@@ -1743,27 +1777,27 @@ model BankAltegioDepositMatch {
 
 // Автоматичні вихідні платежі в Altegio (еквайринг-комісія, термінал) — без ручного зведення.
 model BankAutomaticAltegioExpense {
-  id                            String    @id @default(uuid())
-  kind                          String // acquiring_commission | terminal_fee
-  bankStatementItemId           String?   @unique
-  bankAccountId                 String
-  kyivMonth                     String? // YYYY-MM — період РКО з тексту платежу (опційно)
-  amountKopiykas                BigInt
-  comment                       String?
-  status                        String    @default("pending") // pending | created | failed | skipped
-  errorMessage                  String?
-  altegioFinanceTransactionId   String?
-  altegioTransactionId          Int?
+  id                          String    @id @default(uuid())
+  kind                        String // acquiring_commission | terminal_fee
+  bankStatementItemId         String?   @unique
+  bankAccountId               String
+  kyivMonth                   String? // YYYY-MM — період РКО з тексту платежу (опційно)
+  amountKopiykas              BigInt
+  comment                     String?
+  status                      String    @default("pending") // pending | created | failed | skipped
+  errorMessage                String?
+  altegioFinanceTransactionId String?
+  altegioTransactionId        Int?
   /// Документ Креско на цю витрату (Розхід «Комісія за еквайринг» / «Термінал»)
-  financeDocumentId             String?   @unique
-  telegramNotifiedAt            DateTime?
-  createdAt                     DateTime  @default(now())
-  updatedAt                     DateTime  @updatedAt
+  financeDocumentId           String?   @unique
+  telegramNotifiedAt          DateTime?
+  createdAt                   DateTime  @default(now())
+  updatedAt                   DateTime  @updatedAt
 
-  bankStatementItem           BankStatementItem?          @relation(fields: [bankStatementItemId], references: [id], onDelete: SetNull)
-  bankAccount                 BankAccount                 @relation(fields: [bankAccountId], references: [id], onDelete: Cascade)
-  altegioFinanceTransaction   AltegioFinanceTransaction?  @relation(fields: [altegioFinanceTransactionId], references: [id], onDelete: SetNull)
-  financeDocument             FinanceDocument?            @relation(fields: [financeDocumentId], references: [id], onDelete: SetNull)
+  bankStatementItem         BankStatementItem?         @relation(fields: [bankStatementItemId], references: [id], onDelete: SetNull)
+  bankAccount               BankAccount                @relation(fields: [bankAccountId], references: [id], onDelete: Cascade)
+  altegioFinanceTransaction AltegioFinanceTransaction? @relation(fields: [altegioFinanceTransactionId], references: [id], onDelete: SetNull)
+  financeDocument           FinanceDocument?           @relation(fields: [financeDocumentId], references: [id], onDelete: SetNull)
 
   @@unique([bankAccountId, kind, kyivMonth])
   @@index([kind])
@@ -1880,7 +1914,7 @@ model EncashmentConfirmation {
   sentAt                      DateTime  @default(now())
   sentBy                      String?
   ownerConfirmedAt            DateTime?
-  ownerConfirmedByChatId        BigInt?
+  ownerConfirmedByChatId      BigInt?
   telegramOwnerMessageId      Int?
   telegramOwnerChatId         BigInt?
   bankStatementItemId         String?
@@ -1914,26 +1948,26 @@ model EncashmentPeriodStatus {
 // Наступні етапи: онлайн-запис (готово) → вимкнення Altegio (cutover).
 
 model WarehouseStorage {
-  id               String   @id @default(uuid())
-  title            String
-  altegioStorageId Int?     @unique
+  id                     String   @id @default(uuid())
+  title                  String
+  altegioStorageId       Int?     @unique
   /// Чи входить у баланс фінзвіту (як фільтр «Товари» в Altegio)
-  includeInFinanceReport Boolean @default(true)
+  includeInFinanceReport Boolean  @default(true)
   /// Назву задано в Kresco — імпорт з Altegio її не перезаписує
-  titleLocked      Boolean  @default(false)
+  titleLocked            Boolean  @default(false)
   /// Склад лише в Kresco (altegioStorageId = null): прийомку / списання / продаж пишемо в цей склад Altegio
-  altegioWriteStorageId Int?
-  isActive         Boolean  @default(true)
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  altegioWriteStorageId  Int?
+  isActive               Boolean  @default(true)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
 
-  stocks          WarehouseStock[]
+  stocks           WarehouseStock[]
   /// Групи, залишки яких Kresco облікує на цьому складі (незалежно від складу в Altegio)
-  productGroups   WarehouseProductGroup[] @relation("WarehouseGroupStorage")
-  documentsFrom   WarehouseDocument[] @relation("WarehouseDocFromStorage")
-  documentsTo     WarehouseDocument[] @relation("WarehouseDocToStorage")
-  snapshots       WarehouseStockMonthSnapshot[]
-  checkoutGoods   SalonCheckoutGoodLine[]
+  productGroups    WarehouseProductGroup[]       @relation("WarehouseGroupStorage")
+  documentsFrom    WarehouseDocument[]           @relation("WarehouseDocFromStorage")
+  documentsTo      WarehouseDocument[]           @relation("WarehouseDocToStorage")
+  snapshots        WarehouseStockMonthSnapshot[]
+  checkoutGoods    SalonCheckoutGoodLine[]
   appointmentGoods SalonAppointmentGoodLine[]
 
   @@index([title])
@@ -1954,7 +1988,7 @@ model WarehouseProductGroup {
   updatedAt         DateTime @updatedAt
 
   products WarehouseProduct[]
-  storage  WarehouseStorage? @relation("WarehouseGroupStorage", fields: [storageId], references: [id], onDelete: SetNull)
+  storage  WarehouseStorage?  @relation("WarehouseGroupStorage", fields: [storageId], references: [id], onDelete: SetNull)
 
   @@index([title])
   @@map("warehouse_product_groups")
@@ -1974,20 +2008,20 @@ model SystemCurrency {
 /// Денний курс USD/EUR (Europe/Kyiv): продаж Monobank + робочий ceil(sell)+1.
 /// Фіксується при першому відкритті календаря / запиті на день — далі не змінюємо.
 model DailyFxRate {
-  id          String   @id @default(uuid())
-  kyivDay     String   @unique
+  id         String   @id @default(uuid())
+  kyivDay    String   @unique
   /// Monobank rateSell USD→UAH
-  usdSell     Float
+  usdSell    Float
   /// Monobank rateSell EUR→UAH
-  eurSell     Float
+  eurSell    Float
   /// Робочий: ceil(usdSell)+1
-  usdWorking  Float
+  usdWorking Float
   /// Робочий: ceil(eurSell)+1
-  eurWorking  Float
-  source      String   @default("monobank")
-  fetchedAt   DateTime @default(now())
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  eurWorking Float
+  source     String   @default("monobank")
+  fetchedAt  DateTime @default(now())
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 
   @@index([kyivDay])
   @@map("daily_fx_rates")
@@ -2016,11 +2050,11 @@ model WarehouseProduct {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  group      WarehouseProductGroup? @relation(fields: [groupId], references: [id], onDelete: SetNull)
-  stocks     WarehouseStock[]
-  lines      WarehouseDocumentLine[]
-  snapshots  WarehouseStockMonthSnapshot[]
-  checkoutGoods SalonCheckoutGoodLine[]
+  group            WarehouseProductGroup?        @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  stocks           WarehouseStock[]
+  lines            WarehouseDocumentLine[]
+  snapshots        WarehouseStockMonthSnapshot[]
+  checkoutGoods    SalonCheckoutGoodLine[]
   appointmentGoods SalonAppointmentGoodLine[]
 
   @@index([isHair])
@@ -2085,11 +2119,11 @@ model WarehouseDocument {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
-  fromStorage WarehouseStorage?       @relation("WarehouseDocFromStorage", fields: [fromStorageId], references: [id], onDelete: SetNull)
-  toStorage   WarehouseStorage?       @relation("WarehouseDocToStorage", fields: [toStorageId], references: [id], onDelete: SetNull)
-  parent      WarehouseDocument?      @relation("WarehouseDocChildren", fields: [parentDocumentId], references: [id], onDelete: SetNull)
-  children    WarehouseDocument[]     @relation("WarehouseDocChildren")
-  lines       WarehouseDocumentLine[]
+  fromStorage   WarehouseStorage?       @relation("WarehouseDocFromStorage", fields: [fromStorageId], references: [id], onDelete: SetNull)
+  toStorage     WarehouseStorage?       @relation("WarehouseDocToStorage", fields: [toStorageId], references: [id], onDelete: SetNull)
+  parent        WarehouseDocument?      @relation("WarehouseDocChildren", fields: [parentDocumentId], references: [id], onDelete: SetNull)
+  children      WarehouseDocument[]     @relation("WarehouseDocChildren")
+  lines         WarehouseDocumentLine[]
   salonCheckout SalonCheckout?
 
   @@index([type])
@@ -2156,29 +2190,29 @@ model HiddenFinanceAccount {
 
 /// Перерахунок гривневої каси за день (Київ). На плитці лишається останній.
 model CashTillCount {
-  id           String   @id @default(uuid())
-  kyivDay      String
-  accountId    Int
-  accountTitle String
+  id               String          @id @default(uuid())
+  kyivDay          String
+  accountId        Int
+  accountTitle     String
   financeAccountId String?
   financeAccount   FinanceAccount? @relation(fields: [financeAccountId], references: [id], onDelete: SetNull)
   /// Сума перерахунку у валюті каси (для долара і євро це не гривні).
-  countedUah   Float
+  countedUah       Float
   /// Уже порахована і скріплена готівка; не перераховують щодня до інкасації.
-  bundledAmount Float    @default(0)
+  bundledAmount    Float           @default(0)
   /// UAH | USD | EUR
-  currency     String   @default("UAH")
+  currency         String          @default("UAH")
   /// Факт збігся з балансом за документами — розбіжності немає.
-  matchedBook  Boolean  @default(false)
+  matchedBook      Boolean         @default(false)
   /// Очікувана каса до збереження: попередній баланс + непроведені платежі.
-  expectedUah  Float?
+  expectedUah      Float?
   /// Факт мінус очікувана. Більше нуля — надлишок, менше — недостача.
-  varianceUah  Float?
+  varianceUah      Float?
   /// Баланс плитки після цієї касовки. Надлишок у нього не входить, непроведений прихід теж.
-  bookUah      Float?
-  lines        Json
-  createdAt    DateTime @default(now())
-  createdBy    String?
+  bookUah          Float?
+  lines            Json
+  createdAt        DateTime        @default(now())
+  createdBy        String?
 
   postings CashTillPosting[]
 

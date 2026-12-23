@@ -24,6 +24,7 @@ export const PERMISSION_CATEGORIES: { key: PermissionKey; label: string }[] = [
   { key: "warehouseDeleteDocs", label: "Склад: видаляти документи" },
   { key: "journalSection", label: "Розділ Журнал" },
   { key: "teamSection", label: "Розділ Команда" },
+  { key: "teamPayouts", label: "Команда: вносити виплати, премії й утримання ЗП" },
   { key: "financeDocsSection", label: "Розділ Фінанси (документи)" },
   { key: "financeOperationsSection", label: "Розділ Операції лідів" },
   { key: "cashSection", label: "Розділ Каса" },
@@ -62,6 +63,7 @@ export const DEFAULT_PERMISSIONS: Permissions = {
   warehouseDeleteDocs: "none",
   journalSection: "edit",
   teamSection: "edit",
+  teamPayouts: "edit",
   financeDocsSection: "edit",
   financeOperationsSection: "edit",
   cashSection: "edit",
@@ -101,6 +103,9 @@ export function mergeFunctionPermissions(stored: unknown): Permissions {
     }
     if (!("businessProcessesSection" in raw)) {
       permissions.businessProcessesSection = "none";
+    }
+    if (!("teamPayouts" in raw)) {
+      permissions.teamPayouts = permissions.teamSection ?? "edit";
     }
   }
   return permissions;
