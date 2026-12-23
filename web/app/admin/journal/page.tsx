@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { JournalAppointmentForm, type JournalAppointmentDraft, type JournalMaster, type JournalService } from "./_components/JournalAppointmentForm";
 import { JournalCheckoutModal } from "./_components/JournalCheckoutModal";
+import { JournalDepositTopUpModal } from "./_components/JournalDepositTopUpModal";
 import { JournalDayGrid, clientLabelOf, type JournalGridAppointment } from "./_components/JournalDayGrid";
 import { shiftYmd, useJournalDay } from "./_components/JournalDayContext";
 import { JournalTopToolbar } from "./_components/JournalTopToolbar";
@@ -109,6 +110,7 @@ export default function JournalDayPage() {
   const [draft, setDraft] = useState<JournalAppointmentDraft | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [checkoutId, setCheckoutId] = useState<string | null>(null);
+  const [topUpId, setTopUpId] = useState<string | null>(null);
   const openedFromUrl = useRef(false);
   const pendingClientRef = useRef<{
     id: string;
@@ -644,6 +646,17 @@ export default function JournalDayPage() {
           services={services}
           draft={draft}
           onCheckout={(id) => setCheckoutId(id)}
+          onDepositTopUp={(id) => setTopUpId(id)}
+        />
+
+        <JournalDepositTopUpModal
+          open={Boolean(topUpId)}
+          appointmentId={topUpId}
+          onClose={() => setTopUpId(null)}
+          onDone={(message) => {
+            setTopUpId(null);
+            if (message) setNotice(message);
+          }}
         />
 
         <JournalCheckoutModal

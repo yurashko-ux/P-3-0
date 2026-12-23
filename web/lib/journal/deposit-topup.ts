@@ -56,7 +56,10 @@ export async function topUpDepositFromAppointment(input: DepositTopUpFromAppoint
       directClientId: appointment.directClientId,
       altegioClientId: clientId,
     });
-    if (!(krescoMaster && appointment.directClientId && existing.length === 0)) throw new Error("Оберіть завдаток");
+    if (existing.length > 0) throw new Error("Оберіть завдаток");
+    if (!(krescoMaster && appointment.directClientId)) {
+      throw new Error("У клієнта немає завдатку в Altegio — до перемикання на Kresco створіть його в Altegio");
+    }
     ownDepositId = (await ensureKrescoDepositAccount({ directClientId: appointment.directClientId })).id;
   }
   if (!(amount > 0)) throw new Error("Сума поповнення має бути більше 0");
@@ -73,6 +76,10 @@ export async function topUpDepositFromAppointment(input: DepositTopUpFromAppoint
   if (!account) throw new Error("Рахунок не знайдено");
   if (isDepositAccountTitle(account.title)) {
     throw new Error("Для поповнення оберіть касу/ФОП, а не особистий рахунок");
+  }
+  // Завдаток ведеться в грн: валютну касу (Долар / Євро) для поповнення не приймаємо
+  if (/долар|usd|\$|dollar|євро|евро|euro|\beur\b|€/.test(String(account.title || "").toLowerCase())) {
+    throw new Error("Для поповнення оберіть гривневу касу/ФОП (завдаток ведеться в грн)");
   }
 
   // Завдаток і його залишок — з реєстру Kresco.

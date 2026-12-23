@@ -326,6 +326,7 @@ export function JournalAppointmentForm({
   services,
   draft,
   onCheckout,
+  onDepositTopUp,
 }: {
   open: boolean;
   onClose: () => void;
@@ -334,6 +335,8 @@ export function JournalAppointmentForm({
   services: JournalService[];
   draft: JournalAppointmentDraft | null;
   onCheckout?: (appointmentId: string) => void;
+  /** Поповнення завдатку клієнта запису */
+  onDepositTopUp?: (appointmentId: string) => void;
 }) {
   const [directClientId, setDirectClientId] = useState("");
   const [clientQuery, setClientQuery] = useState("");
@@ -1111,6 +1114,17 @@ export function JournalAppointmentForm({
             </button>
           )}
           <div className="hidden sm:flex items-center gap-2">
+          {onDepositTopUp && draft?.id && directClientId && (
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              disabled={saving}
+              title="Поповнити завдаток клієнта (каса / ФОП)"
+              onClick={() => onDepositTopUp(draft.id as string)}
+            >
+              Завдаток +
+            </button>
+          )}
           {onCheckout && (draft?.id || dueTotal > 0) && (
             <button
               className="btn btn-sm border-0 text-white"
@@ -1968,6 +1982,16 @@ export function JournalAppointmentForm({
           </div>
         </div>
         <div className="sm:hidden shrink-0 border-t bg-white px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex gap-2">
+          {onDepositTopUp && draft?.id && directClientId ? (
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              disabled={saving}
+              onClick={() => onDepositTopUp(draft.id as string)}
+            >
+              Завдаток +
+            </button>
+          ) : null}
           {onCheckout && (draft?.id || dueTotal > 0) ? (
             <button
               type="button"
