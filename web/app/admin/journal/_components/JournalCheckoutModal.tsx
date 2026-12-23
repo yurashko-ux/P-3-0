@@ -5,6 +5,8 @@ import { ClientNameWithLoyalty } from "@/app/admin/_components/ClientNameWithLoy
 
 type CheckoutLine = {
   lineId: string;
+  /** Послуга Kresco */
+  serviceId: string | null;
   altegioServiceId: number;
   title: string;
   amount: number;
@@ -169,6 +171,7 @@ export function JournalCheckoutModal({
         setLines(
           (appt?.lines || []).map((l: any) => ({
             lineId: l.id,
+            serviceId: l.serviceId || null,
             altegioServiceId: Number(l.altegioServiceId) || 0,
             title: l.title || "Послуга",
             amount: Number(l.amount) > 0 ? Number(l.amount) : 1,
@@ -428,6 +431,7 @@ export function JournalCheckoutModal({
           payments,
           services: lines.map((l) => ({
             lineId: l.lineId,
+            serviceId: l.serviceId,
             altegioServiceId: l.altegioServiceId,
             title: l.title,
             amount: l.amount,

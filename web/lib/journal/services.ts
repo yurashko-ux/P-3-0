@@ -296,6 +296,7 @@ export async function importSalonServicesFromAltegio(): Promise<{
   console.log(
     `[journal/services] Імпорт мапінгу: оновлено назв=${linksUpdated}, незмаплено=${unmapped.length}`,
   );
+  await linkAppointmentLinesToServices();
   return { linksUpdated, unmapped };
 }
 
@@ -537,6 +538,7 @@ export async function importFullCatalogFromAltegio(dryRun: boolean): Promise<Cat
       `перев'язано=${count("relink")}, Kresco без пари=${krescoWithoutAltegio.length}`,
   );
 
+  if (!dryRun) await linkAppointmentLinesToServices();
   return {
     dryRun,
     altegioTotal: remote.length,
@@ -670,6 +672,26 @@ export async function updateSalonServiceKind(id: string, kind: SalonServiceKind)
  * Не створює нових топ-рівневих дублікатів для відомих Altegio id.
  * Для невідомих id — лише лог (рядок запису лишається з altegioServiceId без serviceId).
  */
+/**
+ * Рядкам записів без послуги Kresco ставимо послугу за таблицею зв'язків з Altegio.
+ * Один UPDATE. Потрібно, бо зв'язки з'являються пізніше за імпорт записів, а після відключення Altegio
+ * рядок має знати свою послугу Kresco. Суми й назви рядків не змінюються.
+ */
+export async function linkAppointmentLinesToServices(): Promise<number> {
+  const updated = await prisma.$executeRaw`
+    UPDATE "salon_appointment_lines" l
+    SET "serviceId" = k."serviceId"
+    FROM "salon_service_altegio_links" k
+    WHERE l."serviceId" IS NULL
+      AND l."altegioServiceId" IS NOT NULL
+      AND k."altegioServiceId" = l."altegioServiceId"
+  `;
+  if (updated > 0) {
+    console.log(`[journal/services] Рядкам записів поставлено послугу Kresco за зв'язком з Altegio: ${updated}`);
+  }
+  return updated;
+}
+
 export async function ensureSalonServiceFromLine(params: {
   altegioServiceId: number | null;
   title: string;

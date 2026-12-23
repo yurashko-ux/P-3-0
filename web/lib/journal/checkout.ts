@@ -54,7 +54,10 @@ export function isEurCashAccountTitle(title: string): boolean {
 
 export type CheckoutServiceLineInput = {
   lineId?: string;
-  altegioServiceId: number;
+  /** Послуга Kresco — головна, якщо рядка ще немає */
+  serviceId?: string | null;
+  /** Номер послуги Altegio — для дубля і старих викликів */
+  altegioServiceId?: number;
   title?: string;
   amount?: number;
   cost: number;
@@ -626,13 +629,16 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
   const services = (input.services || [])
     .map((s) => ({
       lineId: s.lineId,
+      serviceId: typeof s.serviceId === "string" && s.serviceId.trim() ? s.serviceId.trim() : null,
       altegioServiceId: Number(s.altegioServiceId) || 0,
       title: s.title,
       amount: Number(s.amount) > 0 ? Number(s.amount) : 1,
       cost: toMoney(Number(s.cost) || 0),
     }))
     // Kresco-only послуги не мають Altegio id — у чеку лишаємо їх за lineId/title
-    .filter((s) => (s.altegioServiceId > 0 || Boolean(s.lineId) || Boolean(s.title)) && s.cost >= 0);
+    .filter(
+      (s) => (s.altegioServiceId > 0 || Boolean(s.lineId) || Boolean(s.serviceId) || Boolean(s.title)) && s.cost >= 0,
+    );
 
   if (services.length === 0) throw new Error("Додайте хоча б одну послугу");
 
@@ -925,7 +931,13 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
         where: { id: s.lineId, appointmentId: appointment.id },
         data: { cost: s.cost, amount: s.amount },
       });
-    } else {
+    } else if (s.serviceId) {
+      // Рядок за послугою Kresco (без номера Altegio)
+      await prisma.salonAppointmentLine.updateMany({
+        where: { appointmentId: appointment.id, serviceId: s.serviceId },
+        data: { cost: s.cost, amount: s.amount },
+      });
+    } else if (s.altegioServiceId > 0) {
       await prisma.salonAppointmentLine.updateMany({
         where: { appointmentId: appointment.id, altegioServiceId: s.altegioServiceId },
         data: { cost: s.cost, amount: s.amount },
@@ -1230,6 +1242,7 @@ export async function retryCheckoutAltegioMirror(appointmentId: string, createdB
     appointmentId,
     services: appointment.lines.map((l) => ({
       lineId: l.id,
+      serviceId: l.serviceId,
       altegioServiceId: l.altegioServiceId ?? undefined,
       title: l.title,
       amount: l.amount,

@@ -53,6 +53,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     const services = Array.isArray(body.services)
       ? body.services.map((s: any) => ({
           lineId: s.lineId ? String(s.lineId) : undefined,
+          serviceId: typeof s.serviceId === "string" ? s.serviceId : null,
           altegioServiceId: Number(s.altegioServiceId) || 0,
           title: typeof s.title === "string" ? s.title : undefined,
           amount: s.amount != null ? Number(s.amount) : 1,
