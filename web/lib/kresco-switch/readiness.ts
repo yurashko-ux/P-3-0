@@ -68,21 +68,28 @@ async function checkPendingMirrors(): Promise<ReadinessCheck> {
       { status: "deleted", syncError: { startsWith: ALTEGIO_DELETE_PENDING } },
     ],
   };
-  const [appointments, checkouts, documents, ledger] = await Promise.all([
+  const [appointments, checkouts, documents, ledger, warehouse] = await Promise.all([
     prisma.salonAppointment.count({ where: pendingWhere }),
     prisma.salonCheckout.count({ where: { status: "sync_error", syncError: { startsWith: ALTEGIO_MIRROR_PENDING } } }),
     prisma.financeDocument.count({ where: { syncStatus: "error", status: { not: "void" } } }),
     prisma.clientDepositLedgerEntry.count({ where: { syncStatus: "sync_error" } }),
+    // Склад: помилка запису в Altegio або документ, проведений лише в Kresco (позначка «не продубльовано»)
+    prisma.warehouseDocument.count({
+      where: {
+        source: "kresco",
+        OR: [{ status: "sync_error" }, { syncError: { startsWith: "Altegio: не продубльовано" } }],
+      },
+    }),
   ]);
-  const total = appointments + checkouts + documents + ledger;
+  const total = appointments + checkouts + documents + ledger + warehouse;
   return {
     key: "pendingMirrors",
     title: "Немає непройдених дублів в Altegio",
     status: total === 0 ? "ok" : "fail",
     detail:
       total === 0
-        ? "Записи, чеки, документи й завдатки продубльовано"
-        : `Записи: ${appointments}, чеки: ${checkouts}, документи: ${documents}, завдатки: ${ledger}`,
+        ? "Записи, чеки, документи, завдатки й склад продубльовано"
+        : `Записи: ${appointments}, чеки: ${checkouts}, документи: ${documents}, завдатки: ${ledger}, склад: ${warehouse}`,
   };
 }
 

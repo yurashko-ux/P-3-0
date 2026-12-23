@@ -19,6 +19,30 @@ import { ensureGroupAltegioCategory } from "./catalog";
 import { altegioCategoryIdForKrescoWrite } from "./merge-khvosty";
 import { getEnabledCurrencyCodes } from "./currencies";
 import { altegioStorageIdForWrites, isKrescoOnlyStorage } from "./storages";
+import { getKrescoMode } from "@/lib/kresco-mode";
+
+/**
+ * Дубль складу в Altegio за перемикачем переходу.
+ * write — чи пишемо документ в Altegio взагалі (у режимі «лише Kresco» — ні).
+ * allowLocal — чи можна провести документ лише в Kresco, якщо товар чи склад без номера Altegio.
+ * До перемикання (Altegio головний) — ні: залишки Kresco поки дзеркало Altegio, документ без дубля загубився б.
+ */
+async function warehouseAltegioPolicy(): Promise<{ write: boolean; allowLocal: boolean }> {
+  const mode = await getKrescoMode();
+  return { write: mode !== "kresco_only", allowLocal: mode !== "altegio" };
+}
+
+const WAREHOUSE_NOT_MIRRORED = "Altegio: не продубльовано — ";
+
+/** Провести документ лише в Kresco (після перемикання): залишок міняємо, в Altegio не пишемо. */
+async function postWarehouseDocumentLocally(documentId: string, reason: string) {
+  await prisma.warehouseDocument.update({
+    where: { id: documentId },
+    data: { status: "posted", syncStatus: "local", syncError: `${WAREHOUSE_NOT_MIRRORED}${reason}` },
+  });
+  await applyPostedWarehouseDocument(documentId);
+  console.log(`[warehouse/docs] Документ ${documentId} проведено лише в Kresco: ${reason}`);
+}
 
 const HAIR_WEIGHT_TOLERANCE_G = 50;
 
@@ -48,11 +72,11 @@ function hairCardTitle(groupTitle: string, lengthCm: number, weightGrams: number
  * для складу лише в Kresco («Волосся») це altegioWriteStorageId («Товари»).
  * krescoOnly — ознака складу без власного складу Altegio.
  */
-async function requireStorage(storageId: string) {
+async function requireStorage(storageId: string, opts: { allowWithoutAltegio?: boolean } = {}) {
   const storage = await prisma.warehouseStorage.findUnique({ where: { id: storageId } });
   if (!storage) throw new Error("Склад не знайдено");
   const altegioStorageId = altegioStorageIdForWrites(storage);
-  if (!altegioStorageId) {
+  if (!altegioStorageId && !opts.allowWithoutAltegio) {
     throw new Error("У цього складу немає id Altegio. Натисніть «Оновити з Altegio» на залишках.");
   }
   return { ...storage, altegioStorageId, krescoOnly: isKrescoOnlyStorage(storage) };
@@ -288,23 +312,51 @@ export async function postWarehouseDocument(documentId: string, postedBy?: strin
   });
   if (!doc) throw new Error("Документ не знайдено");
 
-  if (doc.type === "intake") {
+  const policy = await warehouseAltegioPolicy();
+  if (doc.type === "intake" && policy.write) {
     try {
       await prepareIntakeProductsForPosting(doc);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      await prisma.warehouseDocument.update({
-        where: { id: doc.id },
-        data: { status: "sync_error", syncStatus: "error", syncError: message },
-      });
-      console.error(`[warehouse/docs] Проведення ${doc.id}: картки не створились:`, message);
-      throw new Error(message);
+      if (!policy.allowLocal) {
+        await prisma.warehouseDocument.update({
+          where: { id: doc.id },
+          data: { status: "sync_error", syncStatus: "error", syncError: message },
+        });
+        console.error(`[warehouse/docs] Проведення ${doc.id}: картки не створились:`, message);
+        throw new Error(message);
+      }
+      // Після перемикання: картки в Altegio не створились — документ проводимо лише в Kresco
+      console.warn(`[warehouse/docs] Проведення ${doc.id}: картки Altegio не створились (${message}) — лише Kresco`);
     }
   }
 
-  const missing = doc.lines.filter((line) => !(line.product.altegioGoodId && line.product.altegioGoodId > 0));
-  if (missing.length > 0) {
-    throw new Error("У рядках немає id товару Altegio — картки не створились");
+  // Після перемикання товар чи склад без номера Altegio не блокує проведення: лише Kresco, позначка «не продубльовано»
+  const reloaded = await prisma.warehouseDocument.findUnique({
+    where: { id: documentId },
+    include: { lines: { include: { product: true } }, toStorage: true, fromStorage: true },
+  });
+  const missing = (reloaded?.lines || doc.lines).filter(
+    (line) => !(line.product.altegioGoodId && line.product.altegioGoodId > 0),
+  );
+  const docStorages = doc.type === "transfer" ? [doc.fromStorage, doc.toStorage] : [doc.type === "write_off" ? doc.fromStorage : doc.toStorage];
+  const storageWithoutAltegio = docStorages.some((st) => !st || !altegioStorageIdForWrites(st));
+  if (!policy.write || missing.length > 0 || storageWithoutAltegio) {
+    if (!policy.allowLocal) {
+      if (missing.length > 0) throw new Error("У рядках немає id товару Altegio — картки не створились");
+      throw new Error(doc.type === "transfer" ? "Немає складів Altegio для переміщення" : "Немає складу Altegio");
+    }
+    const reason = !policy.write
+      ? "режим «лише Kresco»"
+      : missing.length > 0
+        ? `товар без номера Altegio: ${missing.map((line) => line.product.title).join(", ")}`
+        : "склад без номера Altegio";
+    await postWarehouseDocumentLocally(doc.id, reason);
+    if (doc.type === "intake") await settleIntakePayment(doc.id, postedBy);
+    return prisma.warehouseDocument.findUnique({
+      where: { id: documentId },
+      include: { lines: { include: { product: true } }, toStorage: true, fromStorage: true, children: true },
+    });
   }
 
   const lines = doc.lines.map((line) => ({
@@ -813,7 +865,8 @@ export async function createWriteOff(input: {
   draft?: boolean;
   lines: Array<{ productId: string; quantity: number }>;
 }) {
-  const storage = await requireStorage(input.storageId);
+  const policy = await warehouseAltegioPolicy();
+  const storage = await requireStorage(input.storageId, { allowWithoutAltegio: policy.allowLocal });
   const title = twoWordTitle(input.title) || "Списання";
   const rawLines = (input.lines || [])
     .map((line) => ({ productId: String(line.productId || ""), quantity: Number(line.quantity) || 0 }))
@@ -827,7 +880,7 @@ export async function createWriteOff(input: {
   for (const line of rawLines) {
     const product = byId.get(line.productId);
     if (!product) throw new Error("Товар для списання не знайдено");
-    if (!(product.altegioGoodId && product.altegioGoodId > 0)) {
+    if (!(product.altegioGoodId && product.altegioGoodId > 0) && !policy.allowLocal) {
       throw new Error(`«${product.title}» без id Altegio`);
     }
   }
@@ -873,6 +926,16 @@ export async function createWriteOff(input: {
     });
     await applyPostedWarehouseDocument(document.id);
     console.log(`[warehouse/docs] Списання ${document.id} лише в Kresco (каса запису)`);
+  } else if (
+    policy.allowLocal &&
+    (!policy.write ||
+      !storage.altegioStorageId ||
+      rawLines.some((line) => !(byId.get(line.productId)!.altegioGoodId! > 0)))
+  ) {
+    await postWarehouseDocumentLocally(
+      document.id,
+      !policy.write ? "режим «лише Kresco»" : !storage.altegioStorageId ? "склад без номера Altegio" : "товар без номера Altegio",
+    );
   } else {
     await postOperationAndApply({
       documentId: document.id,
@@ -909,8 +972,9 @@ export async function createStorageTransfer(input: {
   if (input.fromStorageId === input.toStorageId) {
     throw new Error("Склади звідки і куди мають бути різні");
   }
-  const from = await requireStorage(input.fromStorageId);
-  const to = await requireStorage(input.toStorageId);
+  const policy = await warehouseAltegioPolicy();
+  const from = await requireStorage(input.fromStorageId, { allowWithoutAltegio: policy.allowLocal });
+  const to = await requireStorage(input.toStorageId, { allowWithoutAltegio: policy.allowLocal });
   // Склад лише в Kresco наповнюється за групами товарів (див. WarehouseProductGroup.storageId):
   // ручне переміщення з / на нього в Altegio означало б реальний рух між складами Altegio.
   if (from.krescoOnly || to.krescoOnly) {
@@ -936,7 +1000,7 @@ export async function createStorageTransfer(input: {
   for (const line of rawLines) {
     const product = byId.get(line.productId);
     if (!product) throw new Error("Товар для переміщення не знайдено");
-    if (!(product.altegioGoodId && product.altegioGoodId > 0)) {
+    if (!(product.altegioGoodId && product.altegioGoodId > 0) && !policy.allowLocal) {
       throw new Error(`«${product.title}» без id Altegio`);
     }
     const stock = await prisma.warehouseStock.findUnique({
@@ -982,6 +1046,23 @@ export async function createStorageTransfer(input: {
       },
     },
   });
+
+  const transferLocal =
+    policy.allowLocal &&
+    (!policy.write ||
+      !from.altegioStorageId ||
+      !to.altegioStorageId ||
+      rawLines.some((line) => !(byId.get(line.productId)!.altegioGoodId! > 0)));
+  if (transferLocal) {
+    await postWarehouseDocumentLocally(
+      document.id,
+      !policy.write ? "режим «лише Kresco»" : !from.altegioStorageId || !to.altegioStorageId ? "склад без номера Altegio" : "товар без номера Altegio",
+    );
+    return prisma.warehouseDocument.findUniqueOrThrow({
+      where: { id: document.id },
+      include: { lines: { include: { product: true } }, fromStorage: true, toStorage: true },
+    });
+  }
 
   try {
     const op = await createAltegioStorageTransfer({
