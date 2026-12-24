@@ -7,6 +7,8 @@ import { resolveJournalCompanyId } from "@/lib/journal/company-id";
 import { ALTEGIO_DELETE_PENDING, ALTEGIO_MIRROR_PENDING } from "@/lib/journal/altegio-mirror";
 import { alignDepositLedgerToAltegio } from "@/lib/deposits/align";
 import { getKrescoModeState, type KrescoModeState } from "@/lib/kresco-mode";
+import { compareWorkScheduleWithAltegio } from "@/lib/journal/work-schedule";
+import { kyivCalendarTodayYmd } from "@/lib/direct-kyiv-today";
 
 export type ReadinessStatus = "ok" | "fail" | "warn";
 
@@ -123,6 +125,35 @@ async function checkDeposits(): Promise<ReadinessCheck> {
   }
 }
 
+/** Графік Kresco = Altegio на поточний і наступний місяць (від сьогодні). Після перемикання — чи доходить дубль. */
+async function checkSchedule(): Promise<ReadinessCheck> {
+  const title = "Графік роботи Kresco = Altegio (поточний і наступний місяць)";
+  try {
+    const today = kyivCalendarTodayYmd();
+    const [y, m] = today.split("-").map(Number);
+    const to = new Date(Date.UTC(y, m + 1, 0)).toISOString().slice(0, 10);
+    const { compared, diffs } = await compareWorkScheduleWithAltegio(today, to, today);
+    if (diffs.length === 0) {
+      return { key: "schedule", title, status: "ok", detail: `Збігається (${compared} робочих днів майстрів)` };
+    }
+    const sample = diffs
+      .slice(0, 3)
+      .map((d) => `${d.kyivDay} #${d.altegioStaffId}: Kresco ${d.kresco.map((x) => `${x.from}-${x.to}`).join(",") || "вихідний"}, Altegio ${d.altegio.map((x) => `${x.from}-${x.to}`).join(",") || "вихідний"}`)
+      .join("; ");
+    return {
+      key: "schedule",
+      title,
+      status: "fail",
+      detail: `Розходиться ${diffs.length} з ${compared}: ${sample}`,
+    };
+  } catch (err) {
+    // У помилок Prisma суть у кінці повідомлення
+    const message = err instanceof Error ? err.message.replace(/\s+/g, " ") : String(err);
+    console.warn("[kresco-switch] Звірка графіка не вдалася:", message);
+    return { key: "schedule", title, status: "fail", detail: message.slice(-200) };
+  }
+}
+
 async function checkAltegioCreatedAfterSwitch(state: KrescoModeState): Promise<ReadinessCheck | null> {
   if (state.mode === "altegio" || !state.changedAt) return null;
   const count = await prisma.salonAppointment.count({
@@ -145,6 +176,8 @@ export async function buildReadiness() {
     loadManualChecklist(),
     checkAltegioCreatedAfterSwitch(state),
   ]);
+  // Графік — після решти: менше одночасних з'єднань з базою
+  const schedule = await checkSchedule();
   const manualChecks: ReadinessCheck[] = MANUAL_ITEMS.map((item) => {
     const mark = manual[item.key];
     return {
@@ -157,7 +190,7 @@ export async function buildReadiness() {
       manual: true,
     };
   });
-  const checks = [token, mirrors, deposits, ...manualChecks];
+  const checks = [token, mirrors, deposits, schedule, ...manualChecks];
   return {
     state,
     checks,
