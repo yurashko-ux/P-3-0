@@ -828,8 +828,11 @@ export async function closeVisitFromKresco(input: CloseVisitInput) {
       appointment.altegioRecordId,
     );
     if (!state) mirrorFailed("Не вдалося перевірити оплату в Altegio — спробуйте ще раз");
-    else if (state.paidFull) {
+    else if (state.paidFull && state.total > 0) {
       altegioPaid = Math.max(state.total, paidAmount);
+    } else if (state.paidFull) {
+      // Запис у Altegio на 0 грн після «прийшов» Altegio вважає «оплаченим повністю» — це не оплата, чек пишемо
+      console.log(`[journal/checkout] Altegio: запис ${appointment.altegioRecordId} на 0 грн позначено оплаченим — не вважаємо оплатою`);
     } else if (state.paidPartially) {
       // Суми часткової оплати картка не дає. Після нашого збою це каса; інакше блокуємо закриття.
       altegioPaid = appointment.checkout?.status === "sync_error"
