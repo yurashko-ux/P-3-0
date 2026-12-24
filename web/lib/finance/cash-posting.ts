@@ -7,7 +7,6 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { isCashAltegioAccount } from "@/lib/bank/incoming-reconcile-matching";
 import { extractCurrencyAmountFromComment } from "@/lib/finance/encashment-account-bucket";
-import { isDepositTopUpPaymentPurpose } from "@/lib/altegio/payment-purpose-labels";
 import { isEurCashAccountTitle, isUsdCashAccountTitle } from "@/lib/journal/checkout";
 import { BANK_DOCUMENT_SOURCE } from "@/lib/bank/bank-document-source";
 import { financeAccountIdsByAltegio } from "@/lib/finance/own-accounts";
@@ -434,7 +433,7 @@ async function loadUnpostedAltegioCash(
   for (const tx of rows) {
     const title = tx.accountTitle?.trim() || accountTitle;
     if (!isCashAltegioAccount(title)) continue;
-    if (isDepositTopUpPaymentPurpose(tx.paymentPurpose || "")) continue;
+    // Готівкові завдатки («Поповнення рахунку») — це гроші в касі, тож рахуємо їх як будь-яке надходження.
     const altegioId = Number(tx.altegioId) || 0;
     if (!(altegioId > 0) || mirroredAltegioIds.has(altegioId)) continue;
     if (postedKeys.has(postingKey("altegio", String(altegioId), accountId))) continue;
@@ -609,7 +608,7 @@ export async function listCashLedger(knownAccounts?: CashAccountRef[]): Promise<
   for (const tx of altegioRows) {
     const title = tx.accountTitle?.trim() || "";
     if (!isCashAltegioAccount(title)) continue;
-    if (isDepositTopUpPaymentPurpose(tx.paymentPurpose || "")) continue;
+    // Готівкові завдатки («Поповнення рахунку») — це гроші в касі, тож рахуємо їх як будь-яке надходження.
     if (mirroredAltegioIds.has(tx.altegioId)) continue;
     const accountId = Number(tx.accountId) || 0;
     if (hiddenIds.has(accountId)) continue;
