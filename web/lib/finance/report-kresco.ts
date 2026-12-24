@@ -191,9 +191,119 @@ export async function fetchKrescoExpensesSummary(from: string, to: string): Prom
     where: { kyivDay: { gte: from, lte: to }, deletedInAltegio: false },
     select: { rawData: true },
   });
+  const krescoOnly = await krescoOnlyFinanceDocumentTransactions(from, to);
   return fetchExpensesSummary({
     date_from: from,
     date_to: to,
-    localTransactions: rows.map((row) => row.rawData as unknown as AltegioFinanceTransaction),
+    localTransactions: [...rows.map((row) => row.rawData as unknown as AltegioFinanceTransaction), ...krescoOnly],
   });
+}
+
+/**
+ * Документи Каси Kresco без дубля в Altegio — у формі операції Altegio, щоб розрахунок витрат був той самий.
+ * Лише з дня перемикання на Kresco: до перемикання документи Kresco в Altegio не дублюються і звіт їх не бачив.
+ * Документ із дублем уже прийшов фінансовою операцією Altegio — вдруге не рахуємо.
+ */
+export async function krescoOnlyFinanceDocumentTransactions(
+  from: string,
+  to: string,
+): Promise<AltegioFinanceTransaction[]> {
+  const { getKrescoModeState } = await import("@/lib/kresco-mode");
+  const state = await getKrescoModeState();
+  if (state.mode === "altegio" || !state.changedAt) return [];
+  const switchDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv" }).format(new Date(state.changedAt));
+  const start = from > switchDay ? from : switchDay;
+  if (start > to) return [];
+
+  const docs = await prisma.financeDocument.findMany({
+    where: {
+      kyivDay: { gte: start, lte: to },
+      status: "posted",
+      source: { in: ["kresco", "bank"] },
+      altegioTransactionId: null,
+    },
+    select: {
+      id: true,
+      type: true,
+      amountUah: true,
+      occurredAt: true,
+      accountId: true,
+      accountTitle: true,
+      counterAccountId: true,
+      counterAccountTitle: true,
+      purposeTitle: true,
+      purposeExternalId: true,
+      comment: true,
+    },
+  });
+  const out = await financeDocumentsAsTransactions(docs);
+  if (docs.length > 0) {
+    console.log("[finance/report-kresco] Документи Kresco без дубля в Altegio у витратах", {
+      from: start,
+      to,
+      documents: docs.length,
+    });
+  }
+  return out;
+}
+
+type DocForReport = {
+  id: string;
+  type: string;
+  amountUah: number;
+  occurredAt: Date;
+  accountId: number | null;
+  accountTitle: string | null;
+  counterAccountId: number | null;
+  counterAccountTitle: string | null;
+  purposeTitle: string | null;
+  purposeExternalId: number | null;
+  comment: string | null;
+};
+
+/** Документ Каси → операція у формі Altegio (переміщення — дві ноги, як в Altegio). */
+export async function financeDocumentsAsTransactions(docs: DocForReport[]): Promise<AltegioFinanceTransaction[]> {
+  if (docs.length === 0) return [];
+  // Назва статті — як в Altegio (там бувають англійські назви), щоб категорія звіту збіглась
+  const altegioTitleById = new Map<number, string>();
+  for (const id of [...new Set(docs.map((d) => d.purposeExternalId).filter((id): id is number => !!id && id > 0))]) {
+    const tx = await prisma.altegioFinanceTransaction.findFirst({
+      where: { rawData: { path: ["expense", "id"], equals: id } },
+      select: { rawData: true },
+    });
+    const title = (tx?.rawData as { expense?: { title?: string } } | null)?.expense?.title;
+    if (title) altegioTitleById.set(id, title);
+  }
+
+  const out: AltegioFinanceTransaction[] = [];
+  for (const doc of docs) {
+    const base = {
+      date: doc.occurredAt.toISOString(),
+      comment: doc.comment || "",
+      client: [],
+      master: [],
+      supplier: [],
+      visit_id: 0,
+      record_id: 0,
+      document_id: 0,
+      kresco_document_id: doc.id,
+    };
+    if (doc.type === "transfer") {
+      out.push(
+        { ...base, id: `kresco:${doc.id}:out`, amount: -doc.amountUah, account: { id: doc.accountId, title: doc.accountTitle }, expense: { id: 0, type: 6, title: "Переміщення" } } as unknown as AltegioFinanceTransaction,
+        { ...base, id: `kresco:${doc.id}:in`, amount: doc.amountUah, account: { id: doc.counterAccountId, title: doc.counterAccountTitle }, expense: { id: 0, type: 7, title: "Переміщення +" } } as unknown as AltegioFinanceTransaction,
+      );
+      continue;
+    }
+    const title =
+      (doc.purposeExternalId && altegioTitleById.get(doc.purposeExternalId)) || doc.purposeTitle || "Інші витрати";
+    out.push({
+      ...base,
+      id: `kresco:${doc.id}`,
+      amount: doc.type === "income" ? doc.amountUah : -doc.amountUah,
+      account: { id: doc.accountId, title: doc.accountTitle },
+      expense: { id: doc.purposeExternalId || 0, title },
+    } as unknown as AltegioFinanceTransaction);
+  }
+  return out;
 }
