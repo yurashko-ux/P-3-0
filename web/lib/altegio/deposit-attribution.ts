@@ -94,7 +94,47 @@ function isWrittenOffInReportMonth(appointment: Date, from: string, to: string, 
  * Залишок завдатків звітного місяця: отримані в місяці мінус списані в запис у тому ж місяці.
  * Цей залишок один раз віднімається з інкасації.
  */
+/**
+ * Невикористані завдатки місяця. До перемикання на Kresco — як раніше (Altegio, найближчий запис після поповнення).
+ * З дня перемикання — з реєстру завдатків (фактичні списання). Місяць перемикання змішаний за днем поповнення.
+ */
 export async function getDepositsAttributedToMonth(params: {
+  year: number;
+  month: number;
+}): Promise<{ total: number; items: DepositAttributedItem[] }> {
+  const { year, month } = params;
+  const { from, to } = reportMonthRange(year, month);
+  const { getKrescoModeState } = await import("@/lib/kresco-mode");
+  const state = await getKrescoModeState();
+  const switchDay =
+    state.mode !== "altegio" && state.changedAt
+      ? new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv" }).format(new Date(state.changedAt))
+      : "";
+  if (!switchDay || switchDay > to) return getDepositsAttributedToMonthAltegio(params);
+
+  const { getLedgerUnusedDeposits } = await import("@/lib/finance/deposits-unused-ledger");
+  const ledgerFrom = switchDay > from ? switchDay : from;
+  const ledger = await getLedgerUnusedDeposits(ledgerFrom, to, year, month);
+  if (ledgerFrom === from) return ledger;
+
+  // Місяць перемикання: поповнення до дня перемикання — як раніше, з дня перемикання — з реєстру
+  const altegio = await getDepositsAttributedToMonthAltegio(params);
+  const before = altegio.items.filter((item) => item.paymentDate.slice(0, 10) < switchDay);
+  const items = [...before, ...ledger.items];
+  const total = Math.round(items.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
+  console.log("[deposit-attribution] Місяць перемикання: Altegio до дня перемикання + реєстр Kresco", {
+    year,
+    month,
+    switchDay,
+    altegioBefore: before.length,
+    ledger: ledger.items.length,
+    total,
+  });
+  return { total, items };
+}
+
+/** Старий підрахунок (Altegio): завдаток використаний, якщо найближчий запис після поповнення — у цьому місяці й минув. */
+async function getDepositsAttributedToMonthAltegio(params: {
   year: number;
   month: number;
 }): Promise<{ total: number; items: DepositAttributedItem[] }> {
