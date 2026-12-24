@@ -1,10 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { KpiList } from "@/lib/team/kpi/compute";
-import type { MasterKpiMonth, MasterKpiRow, SalesValues } from "@/lib/team/kpi/load";
+import { DEFAULT_GROWTH_PCT, neededBase, planFromAverage, type KpiList, type SalesValues } from "@/lib/team/kpi/compute";
+import type { MasterKpiMonth, MasterKpiRow } from "@/lib/team/kpi/load";
 
-type Data = MasterKpiMonth & { suggestions: Record<string, SalesValues> | null; canEditPlans: boolean };
+type Data = MasterKpiMonth & { canEditPlans: boolean };
 type ClientItem = {
   directClientId: string | null;
   name: string;
@@ -13,8 +13,6 @@ type ClientItem = {
   nextBookingDay: string | null;
   toMaster: string | null;
 };
-type PlanKey = "servicesUah" | "hairUah" | "goodsUah" | "turnoverUah";
-type Draft = Record<string, Record<PlanKey, string>>;
 
 const LIST_LABELS: Record<KpiList, string> = {
   active: "Активна база",
@@ -30,7 +28,7 @@ const LIST_LABELS: Record<KpiList, string> = {
   notRebooked: "Без наступного запису",
 };
 
-const PLAN_FIELDS: Array<{ key: PlanKey; label: string }> = [
+const SALES_FIELDS: Array<{ key: keyof SalesValues; label: string }> = [
   { key: "servicesUah", label: "Послуги" },
   { key: "hairUah", label: "Волосся" },
   { key: "goodsUah", label: "Інші товари" },
@@ -40,6 +38,11 @@ const PLAN_FIELDS: Array<{ key: PlanKey; label: string }> = [
 const kyivMonth = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Kyiv" }).slice(0, 7);
 const uah = (n: number) => new Intl.NumberFormat("uk-UA", { maximumFractionDigits: 0 }).format(n || 0);
 const percent = (n: number | null) => (n == null ? "—" : `${n}%`);
+const monthName = (month: string) => {
+  const name = new Date(`${month}-15T12:00:00Z`).toLocaleDateString("uk-UA", { month: "long", timeZone: "UTC" });
+  return `${name[0].toUpperCase()}${name.slice(1)} ${month.slice(0, 4)}`;
+};
+const parsePct = (value: string) => (value.trim() ? Number(value.replace(",", ".")) : NaN);
 const shortDay = (ymd: string) => ymd.split("-").reverse().join(".");
 
 export default function TeamKpiPage() {
@@ -52,12 +55,12 @@ export default function TeamKpiPage() {
   const [picked, setPicked] = useState<{ memberId: string; list: KpiList } | null>(null);
   const requestRef = useRef(0);
 
-  const load = useCallback(async (value: string, withPlans: boolean) => {
+  const load = useCallback(async (value: string) => {
     const request = ++requestRef.current;
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/admin/team/kpi?month=${value}${withPlans ? "&plans=1" : ""}`, {
+      const res = await fetch(`/api/admin/team/kpi?month=${value}`, {
         credentials: "include",
       });
       const json = await res.json();
@@ -74,8 +77,8 @@ export default function TeamKpiPage() {
 
   useEffect(() => {
     setPicked(null);
-    void load(month, mode === "plans");
-  }, [load, month, mode]);
+    void load(month);
+  }, [load, month]);
 
   const member = data?.rows.find((r) => r.memberId === memberId) ?? null;
   const pick = (id: string, list: KpiList) => setPicked({ memberId: id, list });
@@ -109,6 +112,13 @@ export default function TeamKpiPage() {
       </div>
       {error && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">{error}</div>}
 
+      {data && data.incompleteMonths.length > 0 && (
+        <div className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+          Altegio не відповів за {data.incompleteMonths.map(monthName).join(", ")}. Там продажі неповні, а план може бути занижений.
+          Оновіть сторінку за хвилину.
+        </div>
+      )}
+
       {data && mode === "kpi" && (
         <>
           <KpiTable rows={data.rows} selected={memberId} onSelect={setMemberId} onPick={pick} />
@@ -118,8 +128,8 @@ export default function TeamKpiPage() {
           <Rules data={data} />
         </>
       )}
-      {data && mode === "plans" && data.suggestions && (
-        <PlansTable key={data.month} data={data} onSaved={() => load(month, true)} />
+      {data && mode === "plans" && (
+        <PlansTable key={data.month} data={data} onSaved={() => load(month)} />
       )}
       {picked && data && (
         <ClientsDialog
@@ -149,6 +159,18 @@ function CountButton({ row, list, onPick }: { row: MasterKpiRow; list: KpiList; 
   );
 }
 
+function BaseTarget({ now, needed }: { now: number; needed: number }) {
+  return needed > now ? (
+    <>
+      {needed} <span className="text-red-700">(+{needed - now})</span>
+    </>
+  ) : (
+    <>
+      {needed} <span className="text-green-700">(вистачає)</span>
+    </>
+  );
+}
+
 function KpiTable({
   rows,
   selected,
@@ -167,7 +189,7 @@ function KpiTable({
         <thead>
           <tr>
             <th className="sticky left-0 bg-white z-10">Майстер</th>
-            {["Активна база", "% активних", "Консультації", "Нові", "Час повертатись", "Втрачені", "Пішли до іншого", "Оборот, ₴", "План, ₴", "Виконано"].map(
+            {["Послуги, ₴", "Волосся, ₴", "Інші товари, ₴", "Оборот, ₴", "План, ₴", "Виконано", "Активна база", "Треба для плану", "% активних", "Консультації", "Нові", "Час повертатись", "Втрачені", "Пішли до іншого"].map(
               (label) => (
                 <th key={label} className="!text-right min-w-[5.5rem]">
                   {label}
@@ -195,7 +217,17 @@ function KpiTable({
                   )}
                   {row.hidden && <span className="text-gray-400"> · звільнений</span>}
                 </td>
+                {SALES_FIELDS.map(({ key }) => (
+                  <td key={key} className={`text-right tabular-nums ${key === "turnoverUah" ? "font-medium" : ""}`}>
+                    {sales ? uah(row.sales[key]) : dash}
+                  </td>
+                ))}
+                <td className="text-right tabular-nums">{sales && row.plan ? uah(row.plan.turnoverUah) : dash}</td>
+                <td className="text-right tabular-nums font-medium">{sales ? percent(row.planPct.turnover) : dash}</td>
                 <td className="text-right">{count("active")}</td>
+                <td className="text-right tabular-nums whitespace-nowrap">
+                  {sales && row.neededActive != null ? <BaseTarget now={row.counts.active} needed={row.neededActive} /> : dash}
+                </td>
                 <td className="text-right tabular-nums">{base ? percent(row.activePct) : dash}</td>
                 <td className="text-right">
                   <CountButton row={row} list="consultations" onPick={onPick} />
@@ -204,11 +236,6 @@ function KpiTable({
                 <td className="text-right">{count("due")}</td>
                 <td className="text-right">{count("lost")}</td>
                 <td className="text-right">{count("moved")}</td>
-                <td className="text-right tabular-nums">{sales ? uah(row.sales.turnoverUah) : dash}</td>
-                <td className="text-right tabular-nums">
-                  {sales && row.plan.totalUah != null ? uah(row.plan.totalUah) : dash}
-                </td>
-                <td className="text-right tabular-nums font-medium">{sales ? percent(row.planPct.turnover) : dash}</td>
               </tr>
             );
           })}
@@ -228,10 +255,10 @@ function MasterCard({
   onClose: () => void;
 }) {
   const sales: Array<{ label: string; fact: number; plan: number | null; pct: number | null; forecast?: number }> = [
-    { label: "Послуги", fact: row.sales.servicesUah, plan: row.plan.servicesUah, pct: row.planPct.services, forecast: row.forecast?.servicesUah },
-    { label: "Волосся", fact: row.sales.hairUah, plan: row.plan.hairUah, pct: row.planPct.hair, forecast: row.forecast?.hairUah },
-    { label: "Інші товари", fact: row.sales.goodsUah, plan: row.plan.goodsUah, pct: row.planPct.goods, forecast: row.forecast?.goodsUah },
-    { label: "Оборот", fact: row.sales.turnoverUah, plan: row.plan.totalUah, pct: row.planPct.turnover, forecast: row.forecast?.turnoverUah },
+    { label: "Послуги", fact: row.sales.servicesUah, plan: row.plan?.servicesUah ?? null, pct: row.planPct.services, forecast: row.forecast?.servicesUah },
+    { label: "Волосся", fact: row.sales.hairUah, plan: row.plan?.hairUah ?? null, pct: row.planPct.hair, forecast: row.forecast?.hairUah },
+    { label: "Інші товари", fact: row.sales.goodsUah, plan: row.plan?.goodsUah ?? null, pct: row.planPct.goods, forecast: row.forecast?.goodsUah },
+    { label: "Оборот", fact: row.sales.turnoverUah, plan: row.plan?.turnoverUah ?? null, pct: row.planPct.turnover, forecast: row.forecast?.turnoverUah },
   ];
   const base: Array<{ list: KpiList; note?: string }> = [
     { list: "active", note: `${percent(row.activePct)} з ${row.total}` },
@@ -336,7 +363,9 @@ function Rules({ data }: { data: Data }) {
       <ul className="list-disc pl-4 pt-2 space-y-1">
         <li>Клієнтка належить майстру останнього платного візиту. Якщо майстрів було кілька, то тому, хто проводив їй консультацію.</li>
         <li>Активна: до 100 днів від останнього платного візиту або є майбутній запис. «Час повертатись» входить в активну базу.</li>
-        <li>Продажі як у «Нарахування ЗП»: при роботі в 4 руки кожен отримує повну суму, тому разом виходить більше за оборот салону.</li>
+        <li>Продажі до переходу на Kresco беремо з Altegio (ті самі цифри, що у статистиці майстрів), далі з чеків Kresco. При роботі в 4 руки кожен отримує повну суму, тому разом виходить більше за оборот салону.</li>
+        <li>План: середнє за 3 попередні завершені місяці плюс відсоток зростання з вкладки «Плани».</li>
+        <li>«Треба для плану»: план обороту / середній місячний оборот на одну активну клієнтку за ті самі 3 місяці. У дужках, скільки клієнток бракує зараз. Якщо в середньому активних було менше 10, не рахуємо.</li>
         <li>Прогноз: середнє за робочий день × усі робочі дні за графіком. Без графіка прогнозу немає.</li>
         <li>«Корекція вчасно»: нарощування, для яких 12 тижнів минуло протягом останніх 90 днів. Рахуємо, скільки клієнток прийшли до цього ж майстра через 4–12 тижнів. Лише зняття не рахується.</li>
         <li>«Клієнтка приходить»: типовий проміжок між візитами активних клієнток майстра за останній рік.</li>
@@ -351,56 +380,45 @@ function Rules({ data }: { data: Data }) {
   );
 }
 
+function BaseLine({ row, planUah }: { row: MasterKpiRow; planUah: number | undefined }) {
+  const needed = neededBase(planUah, row.perActiveUah);
+  if (needed == null || row.perActiveUah == null) {
+    return <span className="text-gray-500">Активна база зараз {row.counts.active}. Для розрахунку потрібної бази замало даних.</span>;
+  }
+  return (
+    <span>
+      Активна база: зараз {row.counts.active}, для плану треба{" "}
+      <b>
+        <BaseTarget now={row.counts.active} needed={needed} />
+      </b>
+      <span className="text-gray-500">
+        {" "}
+        · одна активна клієнтка дає в середньому {uah(row.perActiveUah)} ₴ на місяць · база на кінець попередніх місяців:{" "}
+        {row.historyActive.join(", ")}
+      </span>
+    </span>
+  );
+}
+
 function PlansTable({ data, onSaved }: { data: Data; onSaved: () => Promise<void> }) {
   const masters = data.rows.filter((r) => r.kind === "master" && !r.hidden);
-  const [growth, setGrowth] = useState("10");
-  const [draft, setDraft] = useState<Draft>(() =>
-    Object.fromEntries(
-      masters.map((r) => [
-        r.memberId,
-        Object.fromEntries(PLAN_FIELDS.map(({ key }) => [key, r.plan[key] == null ? "" : String(r.plan[key])])) as Record<PlanKey, string>,
-      ]),
-    ),
+  const [draft, setDraft] = useState<Record<string, string>>(() =>
+    Object.fromEntries(masters.map((r) => [r.memberId, String(r.growthPct).replace(".", ",")])),
   );
+  const [common, setCommon] = useState(String(DEFAULT_GROWTH_PCT));
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  const factor = 1 + (Number(growth.replace(",", ".")) || 0) / 100;
-  // Оборот не підказуємо: порожній означає суму трьох частин
-  const suggestion = (id: string, key: PlanKey) => {
-    const value = data.suggestions?.[id]?.[key];
-    return value ? Math.round((value * factor) / 100) * 100 : null;
-  };
-  const set = (id: string, key: PlanKey, value: string) => {
+  const invalid = masters.some((r) => !Number.isFinite(parsePct(draft[r.memberId])));
+  const changed = masters.some((r) => parsePct(draft[r.memberId]) !== r.growthPct);
+  const edit = (next: Record<string, string>) => {
     setMessage(null);
-    setDraft((prev) => ({ ...prev, [id]: { ...prev[id], [key]: value.replace(/[^\d]/g, "") } }));
-  };
-  const fill = () => {
-    setMessage(null);
-    setDraft((prev) =>
-      Object.fromEntries(
-        masters.map((r) => [
-          r.memberId,
-          Object.fromEntries(
-            PLAN_FIELDS.map(({ key }) => {
-              const current = prev[r.memberId][key];
-              const hint = key === "turnoverUah" ? null : suggestion(r.memberId, key);
-              return [key, current || (hint == null ? "" : String(hint))];
-            }),
-          ) as Record<PlanKey, string>,
-        ]),
-      ),
-    );
+    setDraft((prev) => ({ ...prev, ...next }));
   };
   const save = async () => {
     setSaving(true);
     setMessage(null);
     try {
-      const plans = masters.map((r) => ({
-        memberId: r.memberId,
-        ...Object.fromEntries(
-          PLAN_FIELDS.map(({ key }) => [key, draft[r.memberId][key] === "" ? null : Number(draft[r.memberId][key])]),
-        ),
-      }));
+      const plans = masters.map((r) => ({ memberId: r.memberId, growthPct: parsePct(draft[r.memberId]) }));
       const res = await fetch("/api/admin/team/kpi/plans", {
         method: "PUT",
         credentials: "include",
@@ -409,8 +427,8 @@ function PlansTable({ data, onSaved }: { data: Data; onSaved: () => Promise<void
       });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Не вдалося зберегти");
-      setMessage({ ok: true, text: "Плани збережено" });
       await onSaved();
+      setMessage({ ok: true, text: "Збережено" });
     } catch (err) {
       setMessage({ ok: false, text: err instanceof Error ? err.message : "Не вдалося зберегти" });
     } finally {
@@ -422,68 +440,92 @@ function PlansTable({ data, onSaved }: { data: Data; onSaved: () => Promise<void
   return (
     <section className="space-y-3">
       <p className="text-xs text-gray-600 bg-white border rounded-xl px-3 py-2">
-        Підказка: середнє за 3 попередні завершені місяці плюс відсоток. Порожній оборот дорівнює сумі трьох частин.
+        План на {monthName(data.month).toLowerCase()} рахується сам: середнє за 3 попередні завершені місяці плюс відсоток зростання.
+        Місяці без продажів у середнє не входять. Відсоток діє і на наступні місяці, доки ви його не зміните.
       </p>
       {data.canEditPlans && (
         <div className="flex flex-wrap items-end gap-2">
           <label className="flex flex-col">
-            <span className="text-xs text-gray-500">Додати до середнього, %</span>
-            <input
-              className="input h-8 !w-28"
-              inputMode="numeric"
-              value={growth}
-              onChange={(e) => setGrowth(e.target.value)}
-            />
+            <span className="text-xs text-gray-500">Зростання для всіх, %</span>
+            <input className="input h-8 !w-28" inputMode="decimal" value={common} onChange={(e) => setCommon(e.target.value)} />
           </label>
-          <button type="button" className="btn btn-outline h-8" onClick={fill}>
-            Заповнити порожні підказками
+          <button
+            type="button"
+            className="btn btn-outline h-8"
+            disabled={!Number.isFinite(parsePct(common))}
+            onClick={() => edit(Object.fromEntries(masters.map((r) => [r.memberId, common])))}
+          >
+            Поставити всім
           </button>
-          <button type="button" className="btn btn-primary h-8" disabled={saving} onClick={save}>
-            {saving ? "Зберігаємо…" : "Зберегти плани"}
+          <button type="button" className="btn btn-primary h-8" disabled={saving || invalid || !changed} onClick={save}>
+            {saving ? "Зберігаємо…" : "Зберегти відсотки"}
           </button>
           {message && <span className={`text-sm pb-1 ${message.ok ? "text-green-700" : "text-red-600"}`}>{message.text}</span>}
         </div>
       )}
       <div className="overflow-x-auto bg-white border rounded-xl">
-        <table className="table w-full">
+        <table className="table w-full max-w-4xl">
           <thead>
             <tr>
-              <th className="sticky left-0 bg-white z-10">Майстер</th>
-              {PLAN_FIELDS.map((f) => (
-                <th key={f.key} className="min-w-[8rem]">
+              <th>Майстер</th>
+              {SALES_FIELDS.map((f) => (
+                <th key={f.key} className="!text-right">
                   {f.label}, ₴
                 </th>
               ))}
             </tr>
           </thead>
-          <tbody>
-            {masters.map((r) => {
-              const values = draft[r.memberId];
-              const sum = Number(values.servicesUah) + Number(values.hairUah) + Number(values.goodsUah);
-              return (
-                <tr key={r.memberId}>
-                  <td className="sticky left-0 bg-white z-10 whitespace-nowrap font-medium">{r.name}</td>
-                  {PLAN_FIELDS.map(({ key, label }) => {
-                    const hint = suggestion(r.memberId, key);
-                    return (
-                      <td key={key}>
-                        <input
-                          className="input !w-32 !py-1 text-right tabular-nums"
-                          inputMode="numeric"
-                          aria-label={`${r.name}: ${label}`}
-                          disabled={!data.canEditPlans}
-                          placeholder={key === "turnoverUah" && sum > 0 ? String(sum) : ""}
-                          value={values[key]}
-                          onChange={(e) => set(r.memberId, key, e.target.value)}
-                        />
-                        <div className="text-[11px] text-gray-500 pt-0.5">{hint == null ? "немає продажів" : `підказка ${uah(hint)}`}</div>
-                      </td>
-                    );
-                  })}
+          {masters.map((r) => {
+            const pct = parsePct(draft[r.memberId]);
+            const plan = Number.isFinite(pct) ? planFromAverage(r.average, pct) : null;
+            const cells = (values: SalesValues | null) =>
+              SALES_FIELDS.map(({ key }) => (
+                <td key={key} className="text-right tabular-nums">
+                  {values ? uah(values[key]) : "—"}
+                </td>
+              ));
+            return (
+              <tbody key={r.memberId} className="border-t-2 border-gray-200">
+                <tr>
+                  <td colSpan={5} className="font-semibold">
+                    {r.name}
+                  </td>
                 </tr>
-              );
-            })}
-          </tbody>
+                {data.planMonths.map((month, i) => (
+                  <tr key={month} className="text-gray-500">
+                    <td className="whitespace-nowrap">{monthName(month)}</td>
+                    {cells(r.history[i].turnoverUah > 0 ? r.history[i] : null)}
+                  </tr>
+                ))}
+                <tr>
+                  <td>Середнє</td>
+                  {cells(r.average)}
+                </tr>
+                <tr className="bg-amber-50 font-semibold">
+                  <td>
+                    <label className="flex items-center gap-1 whitespace-nowrap">
+                      План +
+                      <input
+                        className="input !w-16 !py-1 text-right tabular-nums"
+                        inputMode="decimal"
+                        aria-label={`${r.name}: зростання, %`}
+                        disabled={!data.canEditPlans}
+                        value={draft[r.memberId]}
+                        onChange={(e) => edit({ [r.memberId]: e.target.value })}
+                      />
+                      %
+                    </label>
+                  </td>
+                  {cells(plan)}
+                </tr>
+                <tr>
+                  <td colSpan={5}>
+                    <BaseLine row={r} planUah={plan?.turnoverUah} />
+                  </td>
+                </tr>
+              </tbody>
+            );
+          })}
         </table>
       </div>
     </section>

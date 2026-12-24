@@ -1,9 +1,9 @@
-// KPI майстрів за місяць. ?plans=1 додає підказки планів (середнє за 3 місяці).
+// KPI майстрів за місяць разом з автоматичним планом (середнє за 3 місяці + % зростання).
 
 import { NextRequest, NextResponse } from "next/server";
 import { canEdit } from "@/lib/auth-rbac";
 import { requireTeamSection } from "@/lib/team/require-team-auth";
-import { loadMasterKpiMonth, loadPlanSuggestions } from "@/lib/team/kpi/load";
+import { loadMasterKpiMonth } from "@/lib/team/kpi/load";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -17,12 +17,9 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "Місяць має бути у форматі YYYY-MM" }, { status: 400 });
   }
   try {
-    const [kpi, suggestions] = await Promise.all([
-      loadMasterKpiMonth(month),
-      req.nextUrl.searchParams.get("plans") === "1" ? loadPlanSuggestions(month) : null,
-    ]);
+    const kpi = await loadMasterKpiMonth(month);
     const canEditPlans = auth.type === "superadmin" || canEdit(auth.permissions, "teamSection");
-    return NextResponse.json({ ok: true, ...kpi, suggestions, canEditPlans });
+    return NextResponse.json({ ok: true, ...kpi, canEditPlans });
   } catch (err) {
     console.error("[api/admin/team/kpi] GET error:", err);
     return NextResponse.json({ ok: false, error: "Не вдалося порахувати KPI" }, { status: 500 });

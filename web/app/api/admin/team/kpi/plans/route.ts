@@ -1,14 +1,15 @@
-// Збереження місячних планів майстрів.
+// Збереження відсотка зростання для плану майстрів. Самі суми рахуються автоматично.
 
 import { NextRequest, NextResponse } from "next/server";
 import { teamActor } from "@/lib/team/actor";
 import { requireTeamSection } from "@/lib/team/require-team-auth";
-import { saveMasterPlans, type PlanInput } from "@/lib/team/kpi/load";
+import { saveGrowth, type GrowthInput } from "@/lib/team/kpi/load";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const MAX_UAH = 100_000_000;
+const MIN_PCT = -100;
+const MAX_PCT = 500;
 const bad = (error: string) => NextResponse.json({ ok: false, error }, { status: 400 });
 
 export async function PUT(req: NextRequest) {
@@ -19,28 +20,18 @@ export async function PUT(req: NextRequest) {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return bad("Місяць має бути у форматі YYYY-MM");
   if (!Array.isArray(body?.plans) || body.plans.length === 0 || body.plans.length > 100) return bad("Немає планів");
 
-  const plans: PlanInput[] = [];
+  const items: GrowthInput[] = [];
   for (const raw of body.plans as Array<Record<string, unknown> | null>) {
-    const plan: PlanInput = {
-      memberId: String(raw?.memberId ?? ""),
-      servicesUah: null,
-      hairUah: null,
-      goodsUah: null,
-      turnoverUah: null,
-    };
-    for (const key of ["servicesUah", "hairUah", "goodsUah", "turnoverUah"] as const) {
-      const value = raw?.[key];
-      if (value == null || value === "") continue;
-      if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > MAX_UAH) {
-        return bad("Сума плану має бути числом від 0");
-      }
-      plan[key] = Math.round(value);
+    const memberId = String(raw?.memberId ?? "");
+    const growthPct = raw?.growthPct;
+    if (!memberId) return bad("Не вказано майстра");
+    if (typeof growthPct !== "number" || !Number.isFinite(growthPct) || growthPct < MIN_PCT || growthPct > MAX_PCT) {
+      return bad(`Зростання має бути числом від ${MIN_PCT} до ${MAX_PCT}`);
     }
-    if (!plan.memberId) return bad("Не вказано майстра");
-    plans.push(plan);
+    items.push({ memberId, growthPct: Math.round(growthPct * 10) / 10 });
   }
   try {
-    const saved = await saveMasterPlans(month, plans, teamActor(auth).name);
+    const saved = await saveGrowth(month, items, teamActor(auth).name);
     if (!saved) return bad("План можна поставити лише майстру з Команди, по одному рядку на людину");
     return NextResponse.json({ ok: true });
   } catch (err) {

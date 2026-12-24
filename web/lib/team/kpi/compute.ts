@@ -327,16 +327,47 @@ export function forecastMonth(fact: number, elapsedDays: number, totalDays: numb
   return Math.round((fact / elapsedDays) * Math.max(totalDays, elapsedDays));
 }
 
-export type PlanValues = {
-  servicesUah: number | null;
-  hairUah: number | null;
-  goodsUah: number | null;
-  turnoverUah: number | null;
-};
+export type SalesValues = { servicesUah: number; hairUah: number; goodsUah: number; turnoverUah: number };
 
-/** План обороту: введений або сума частин. */
-export function planTurnover(plan: PlanValues): number | null {
-  if (plan.turnoverUah != null) return plan.turnoverUah;
-  const parts = [plan.servicesUah, plan.hairUah, plan.goodsUah].filter((v): v is number => v != null);
-  return parts.length > 0 ? parts.reduce((a, b) => a + b, 0) : null;
+export const DEFAULT_GROWTH_PCT = 10;
+
+/** Середнє за місяці, коли майстер мав продажі: місяці до початку роботи його не занижують. */
+export function averageSales(months: SalesValues[]): SalesValues | null {
+  const active = months.filter((m) => m.turnoverUah > 0);
+  if (active.length === 0) return null;
+  const avg = (key: "servicesUah" | "hairUah" | "goodsUah") =>
+    Math.round(active.reduce((sum, m) => sum + m[key], 0) / active.length);
+  const parts = { servicesUah: avg("servicesUah"), hairUah: avg("hairUah"), goodsUah: avg("goodsUah") };
+  return { ...parts, turnoverUah: parts.servicesUah + parts.hairUah + parts.goodsUah };
+}
+
+/** План = середнє + відсоток, кожна частина до сотень; оборот — сума частин. */
+export function planFromAverage(average: SalesValues | null, growthPct: number): SalesValues | null {
+  if (!average) return null;
+  const grow = (value: number) => Math.max(0, Math.round((value * (1 + growthPct / 100)) / 100) * 100);
+  const parts = {
+    servicesUah: grow(average.servicesUah),
+    hairUah: grow(average.hairUah),
+    goodsUah: grow(average.goodsUah),
+  };
+  return { ...parts, turnoverUah: parts.servicesUah + parts.hairUah + parts.goodsUah };
+}
+
+/** Менша база дає випадкову цифру: одна клієнтка змінює результат на десятки відсотків. */
+export const MIN_BASE_FOR_TARGET = 10;
+
+/**
+ * Оборот на одну активну клієнтку за місяць: сума обороту / сума активних баз на кінець тих самих місяців.
+ * Уже враховує, що частина бази цього місяця не приходить. null — база замала.
+ */
+export function turnoverPerActive(months: Array<{ turnoverUah: number; active: number }>): number | null {
+  const used = months.filter((m) => m.turnoverUah > 0 && m.active > 0);
+  const active = used.reduce((sum, m) => sum + m.active, 0);
+  if (used.length === 0 || active / used.length < MIN_BASE_FOR_TARGET) return null;
+  return used.reduce((sum, m) => sum + m.turnoverUah, 0) / active;
+}
+
+/** Скільки активних клієнток треба, щоб вийшов план обороту. */
+export function neededBase(planUah: number | null | undefined, perActiveUah: number | null): number | null {
+  return planUah && perActiveUah ? Math.ceil(planUah / perActiveUah - 1e-9) : null;
 }

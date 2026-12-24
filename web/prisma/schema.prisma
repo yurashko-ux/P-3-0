@@ -1252,6 +1252,9 @@ model TeamMasterPlan {
   teamMemberId  String
   /// YYYY-MM
   month         String
+  /// Зростання до середнього за 3 місяці, %. Діє і на наступні місяці, доки не змінено
+  growthPct     Float?
+  /// Суми більше не вводяться: план рахується із середнього і growthPct
   servicesUah   Float?
   hairUah       Float?
   /// Товари без волосся

@@ -1,8 +1,9 @@
 // KPI майстрів: дані з журналу Kresco (записи з 05.2024), чеків, графіка і планів. Лише читання.
 //
 // Запити до БД (лише при відкритті сторінки, крону немає):
-// 1 команда + сторінки записів журналу (по 1500, зараз ~4) + 1 картки + 1 графік + 1 плани
-// + 1 продажі товарів + по 2 на кожен місяць чеків (цей і попередній). Підказки планів додають ще 4.
+// 1 команда + сторінки записів журналу (по 1500, зараз ~4) + 1 картки + 1 графік + 1 плани + 1 режим
+// + 1 товари візитів + 2 чеки місяця. До перемикання продажі 4 місяців беремо з Altegio (кеш у KV,
+// див. altegio-sales.ts); місяці після перемикання — по 2 запити чеків Kresco на кожен.
 // База записів кешується в пам'яті інстансу на 2 хвилини — кліки по списках її не перечитують.
 
 import { prisma } from "@/lib/prisma";
@@ -12,23 +13,31 @@ import { isHairExtensionServiceTitle } from "@/lib/direct-state-helper";
 import { lineStaffKeys, parseStaffKey } from "@/lib/journal/staff-key";
 import { buildPayrollMonth, daysOfMonth } from "@/lib/team/pay-accrual-month";
 import {
+  averageSales,
   buildClient,
   computeBaseKpis,
+  DEFAULT_GROWTH_PCT,
   emptyBaseKpi,
   forecastMonth,
   median,
   NO_MASTER_ID,
-  planTurnover,
+  neededBase,
+  planFromAverage,
+  turnoverPerActive,
   type BaseKpi,
   type KpiAppointment,
   type KpiList,
-  type PlanValues,
+  type SalesValues,
 } from "@/lib/team/kpi/compute";
+import { getKrescoModeState } from "@/lib/kresco-mode";
+import { runWithAltegioDeadline } from "@/lib/altegio/client";
+import { loadAltegioStaffSales } from "@/lib/team/kpi/altegio-sales";
 
 const PAGE = 1500;
 const CACHE_MS = 2 * 60_000;
-
-export type SalesValues = { servicesUah: number; hairUah: number; goodsUah: number; turnoverUah: number };
+/** Скільки чекаємо Altegio на один перегляд; не встиг — показуємо чеки Kresco з поміткою. */
+const ALTEGIO_BUDGET_MS = 40_000;
+const PLAN_MONTHS = 3;
 
 export type MasterKpiRow = {
   memberId: string;
@@ -45,7 +54,17 @@ export type MasterKpiRow = {
   newCohort: number;
   newReturnPct: number | null;
   sales: SalesValues;
-  plan: PlanValues & { totalUah: number | null };
+  /** Продажі попередніх місяців, з яких рахується план (порядок — як planMonths). */
+  history: SalesValues[];
+  average: SalesValues | null;
+  growthPct: number;
+  plan: SalesValues | null;
+  /** Активна база на кінець кожного з planMonths. */
+  historyActive: number[];
+  /** Оборот на одну активну клієнтку за місяць; null — база замала для висновку. */
+  perActiveUah: number | null;
+  /** Активна база, потрібна для плану. */
+  neededActive: number | null;
   planPct: { services: number | null; hair: number | null; goods: number | null; turnover: number | null };
   forecast: SalesValues | null;
   workloadPct: number | null;
@@ -70,6 +89,10 @@ export type MasterKpiMonth = {
   isCurrent: boolean;
   isFuture: boolean;
   rows: MasterKpiRow[];
+  /** Місяці, з яких рахується середнє, від найдавнішого. */
+  planMonths: string[];
+  /** Місяці, де Altegio не відповів: там лише чеки Kresco, без товарів майстрів. */
+  incompleteMonths: string[];
   /** Записи без картки клієнтки: у базу не входять. */
   skippedNoClient: number;
 };
@@ -274,27 +297,86 @@ function baseKpis(data: Dataset, month: string, goodsSellers?: Map<string, Set<s
   };
 }
 
-/** Продажі місяця як у «Нарахування ЗП»: кожен виконавець отримує повну суму рядка. */
-async function salesOfMonth(month: string) {
-  const payroll = await buildPayrollMonth(month);
-  const sales = new Map<string, SalesValues & { workedDays: Set<string> }>();
-  for (const person of payroll.people) {
-    const row = { servicesUah: 0, hairUah: 0, goodsUah: 0, turnoverUah: 0, workedDays: new Set<string>() };
-    for (const day of payroll.days) {
-      const cell = payroll.cells[day]?.[person.id];
-      if (!cell) continue;
-      row.servicesUah += cell.servicesUah;
-      row.hairUah += cell.hairSalesUah;
-      row.goodsUah += cell.goodsUah - cell.hairSalesUah;
-      if (cell.worked) row.workedDays.add(day);
-    }
-    row.servicesUah = Math.round(row.servicesUah);
-    row.hairUah = Math.round(row.hairUah);
-    row.goodsUah = Math.round(row.goodsUah);
-    row.turnoverUah = row.servicesUah + row.hairUah + row.goodsUah;
-    sales.set(person.id, row);
+type MonthSales = { bySeller: Map<string, SalesValues>; workedDays: Map<string, Set<string>>; complete: boolean };
+
+/** День перемикання на Kresco (Київ) або null, поки головний Altegio. */
+async function krescoSwitchDay(): Promise<string | null> {
+  const state = await getKrescoModeState();
+  if (state.mode === "altegio" || !state.changedAt) return null;
+  return new Date(state.changedAt).toLocaleDateString("sv-SE", { timeZone: "Europe/Kyiv" });
+}
+
+/**
+ * Продажі місяця. Дні до перемикання — з Altegio (рішення власника для статистики майстрів),
+ * з дня перемикання — чеки Kresco, як у «Нарахування ЗП»: кожен виконавець отримує повну суму рядка.
+ * Altegio не відповів — увесь місяць із чеків, complete = false.
+ */
+async function salesOfMonth(
+  month: string,
+  members: Member[],
+  switchDay: string | null,
+  needWorkedDays: boolean,
+): Promise<MonthSales> {
+  const { days, today, monthStart, lastDay, isPast } = periodOf(month);
+  const beforeSwitch = days.filter((day) => day <= today && (!switchDay || day < switchDay));
+  const altegioTo = beforeSwitch[beforeSwitch.length - 1];
+  const staff = members.filter((m) => m.salonRole === "master" && !m.hiddenAt && m.altegioStaffId);
+  const altegio = altegioTo
+    ? await loadAltegioStaffSales(monthStart, altegioTo, staff.map((m) => m.altegioStaffId!), isPast || altegioTo < today)
+    : null;
+  const complete = !altegioTo || altegio != null;
+  const lastAltegioDay = altegio && altegioTo ? altegioTo : "";
+
+  const raw = new Map<string, { servicesUah: number; hairUah: number; goodsUah: number }>();
+  const workedDays = new Map<string, Set<string>>();
+  const fromAltegio = new Set<string>();
+  for (const member of staff) {
+    const own = altegio?.get(member.altegioStaffId!);
+    if (!own) continue;
+    raw.set(member.id, { ...own });
+    fromAltegio.add(member.id);
   }
-  return sales;
+  const onlyInKresco = members.some((m) => m.salonRole === "master" && !m.hiddenAt && !m.altegioStaffId);
+  if (needWorkedDays || onlyInKresco || !lastAltegioDay || (lastAltegioDay < lastDay && lastAltegioDay < today)) {
+    const payroll = await buildPayrollMonth(month);
+    for (const person of payroll.people) {
+      const row = raw.get(person.id) ?? { servicesUah: 0, hairUah: 0, goodsUah: 0 };
+      const worked = new Set<string>();
+      for (const day of payroll.days) {
+        const cell = payroll.cells[day]?.[person.id];
+        if (!cell) continue;
+        if (cell.worked) worked.add(day);
+        // Майстра без номера Altegio в Altegio немає — усі його дні з Kresco
+        if (fromAltegio.has(person.id) && day <= lastAltegioDay) continue;
+        row.servicesUah += cell.servicesUah;
+        row.hairUah += cell.hairSalesUah;
+        row.goodsUah += cell.goodsUah - cell.hairSalesUah;
+      }
+      raw.set(person.id, row);
+      workedDays.set(person.id, worked);
+    }
+  }
+  const bySeller = new Map<string, SalesValues>();
+  for (const [id, row] of raw) {
+    const parts = {
+      servicesUah: Math.round(row.servicesUah),
+      hairUah: Math.round(row.hairUah),
+      goodsUah: Math.round(row.goodsUah),
+    };
+    bySeller.set(id, { ...parts, turnoverUah: parts.servicesUah + parts.hairUah + parts.goodsUah });
+  }
+  return { bySeller, workedDays, complete };
+}
+
+/** Відсоток зростання: останній збережений за цей або попередні місяці, інакше стандартний. */
+async function loadGrowth(month: string): Promise<Map<string, number>> {
+  const rows = await prisma.teamMasterPlan.findMany({
+    where: { month: { lte: month }, growthPct: { not: null } },
+    orderBy: { month: "desc" },
+    distinct: ["teamMemberId"],
+    select: { teamMemberId: true, growthPct: true },
+  });
+  return new Map(rows.map((row) => [row.teamMemberId, row.growthPct ?? DEFAULT_GROWTH_PCT]));
 }
 
 /** Чеки місяця з товарами без волосся. Продавець, як у ЗП: вказаний у рядку товару, інакше всі учасники запису. */
@@ -352,20 +434,32 @@ function parseSlots(raw: unknown): Array<[number, number]> {
 
 export async function loadMasterKpiMonth(month: string): Promise<MasterKpiMonth> {
   const { monthStart, lastDay } = periodOf(month);
-  const [data, sales, prevSales, workDays, plans, goodsSales] = await Promise.all([
+  // Для майбутнього місяця останні три завершені: поточний ще неповний і занизив би план
+  const current = kyivToday().slice(0, 7);
+  const anchor = month > current ? current : month;
+  const planMonths = Array.from({ length: PLAN_MONTHS }, (_, i) => shiftMonth(anchor, i - PLAN_MONTHS));
+  const [data, switchDay, workDays, growth, goodsSales] = await Promise.all([
     loadDataset(),
-    salesOfMonth(month),
-    salesOfMonth(shiftMonth(month, -1)),
+    krescoSwitchDay(),
     prisma.teamWorkDay.findMany({
       where: { kyivDay: { gte: monthStart, lte: lastDay } },
       select: { altegioStaffId: true, teamMemberId: true, kyivDay: true, slots: true },
     }),
-    prisma.teamMasterPlan.findMany({ where: { month } }),
+    loadGrowth(month),
     readGoodsSales(monthStart, lastDay),
   ]);
+  // Місяці по черзі: в Altegio ліміт 5 запитів на секунду, а завершені місяці й так у кеші
+  const { sales: monthSales, history } = await runWithAltegioDeadline(ALTEGIO_BUDGET_MS, async () => {
+    const sales = await salesOfMonth(month, data.members, switchDay, true);
+    const history: MonthSales[] = [];
+    for (const m of planMonths) history.push(await salesOfMonth(m, data.members, switchDay, false));
+    return { sales, history };
+  });
+  const incompleteMonths = [...planMonths, month].filter((_, i) => !(history[i] ?? monthSales).complete);
   const { period, masters, base } = baseKpis(data, month, goodsSellersOf(data, goodsSales));
   const { base: prevBase } = baseKpis(data, shiftMonth(month, -1));
-  const planByMember = new Map(plans.map((p) => [p.teamMemberId, p]));
+  const historyBase = planMonths.map((m) => baseKpis(data, m).base);
+  const prevSales = month > current ? monthSales : history[history.length - 1];
 
   const memberByStaff = new Map(data.members.filter((m) => m.altegioStaffId).map((m) => [m.altegioStaffId!, m.id]));
   const schedule = new Map<string, Map<string, Array<[number, number]>>>();
@@ -400,23 +494,17 @@ export async function loadMasterKpiMonth(month: string): Promise<MasterKpiMonth>
 
   const toRow = (memberId: string, name: string, kind: MasterKpiRow["kind"], hidden: boolean): MasterKpiRow => {
     const kpi: BaseKpi = base.get(memberId) ?? emptyBaseKpi();
-    const sold = sales.get(memberId);
-    const prevSold = prevSales.get(memberId);
-    const plan = planByMember.get(memberId);
-    const planValues: PlanValues = {
-      servicesUah: plan?.servicesUah ?? null,
-      hairUah: plan?.hairUah ?? null,
-      goodsUah: plan?.goodsUah ?? null,
-      turnoverUah: plan?.turnoverUah ?? null,
-    };
-    const planTotal = planTurnover(planValues);
-    const fact: SalesValues = {
-      servicesUah: sold?.servicesUah ?? 0,
-      hairUah: sold?.hairUah ?? 0,
-      goodsUah: sold?.goodsUah ?? 0,
-      turnoverUah: sold?.turnoverUah ?? 0,
-    };
-    const planPct = (value: number, target: number | null) => (target ? pct(value, target) : null);
+    const none: SalesValues = { servicesUah: 0, hairUah: 0, goodsUah: 0, turnoverUah: 0 };
+    const fact = monthSales.bySeller.get(memberId) ?? none;
+    const worked = monthSales.workedDays.get(memberId);
+    const prevSold = prevSales.bySeller.get(memberId);
+    const past = history.map((m) => m.bySeller.get(memberId) ?? none);
+    const average = averageSales(past);
+    const growthPct = growth.get(memberId) ?? DEFAULT_GROWTH_PCT;
+    const plan = planFromAverage(average, growthPct);
+    const historyActive = historyBase.map((b) => b.get(memberId)?.lists.active.length ?? 0);
+    const perActiveUah = turnoverPerActive(past.map((m, i) => ({ turnoverUah: m.turnoverUah, active: historyActive[i] })));
+    const planPct = (value: number, target: number | undefined) => (target ? pct(value, target) : null);
 
     const own = schedule.get(memberId);
     let working = 0;
@@ -428,7 +516,7 @@ export async function loadMasterKpiMonth(month: string): Promise<MasterKpiMonth>
       working += unionMinutes(slots);
       booked += unionMinutes((busy.get(`${memberId}|${day}`) ?? []).flatMap(([a, b]) => clipToSlots(a, b, slots)));
       // Сьогодні рахуємо відпрацьованим лише коли вже є чек — інакше прогноз занижений зранку
-      if (day < period.today || sold?.workedDays.has(day)) {
+      if (day < period.today || worked?.has(day)) {
         elapsed += 1;
         elapsedMinutes += unionMinutes(slots);
       }
@@ -454,12 +542,18 @@ export async function loadMasterKpiMonth(month: string): Promise<MasterKpiMonth>
       newCohort: kpi.newCohort,
       newReturnPct: pct(kpi.newCohortReturned, kpi.newCohort),
       sales: fact,
-      plan: { ...planValues, totalUah: planTotal },
+      history: past,
+      average,
+      growthPct,
+      plan,
+      historyActive,
+      perActiveUah,
+      neededActive: neededBase(plan?.turnoverUah, perActiveUah),
       planPct: {
-        services: planPct(fact.servicesUah, planValues.servicesUah),
-        hair: planPct(fact.hairUah, planValues.hairUah),
-        goods: planPct(fact.goodsUah, planValues.goodsUah),
-        turnover: planPct(fact.turnoverUah, planTotal),
+        services: planPct(fact.servicesUah, plan?.servicesUah),
+        hair: planPct(fact.hairUah, plan?.hairUah),
+        goods: planPct(fact.goodsUah, plan?.goodsUah),
+        turnover: planPct(fact.turnoverUah, plan?.turnoverUah),
       },
       forecast:
         servicesForecast == null
@@ -504,6 +598,8 @@ export async function loadMasterKpiMonth(month: string): Promise<MasterKpiMonth>
     isCurrent: period.isCurrent,
     isFuture: period.isFuture,
     rows,
+    planMonths,
+    incompleteMonths,
     skippedNoClient: data.skippedNoClient,
   };
 }
@@ -533,49 +629,19 @@ export async function loadMasterKpiClients(month: string, memberId: string, list
   };
 }
 
-/** Середнє за 3 місяці перед місяцем плану; місяці без продажів (ще не працював) не рахуємо. */
-export async function loadPlanSuggestions(month: string): Promise<Record<string, SalesValues>> {
-  const current = kyivToday().slice(0, 7);
-  // Для майбутнього місяця останні три завершені: поточний ще неповний і занизив би підказку
-  const anchor = month > current ? current : month;
-  const months = await Promise.all([1, 2, 3].map((n) => salesOfMonth(shiftMonth(anchor, -n))));
-  const out: Record<string, SalesValues> = {};
-  for (const id of new Set(months.flatMap((m) => [...m.keys()]))) {
-    const active = months.map((m) => m.get(id)).filter((s): s is NonNullable<typeof s> => !!s && s.turnoverUah > 0);
-    if (active.length === 0) continue;
-    const avg = (key: keyof SalesValues) => Math.round(active.reduce((sum, s) => sum + s[key], 0) / active.length);
-    out[id] = {
-      servicesUah: avg("servicesUah"),
-      hairUah: avg("hairUah"),
-      goodsUah: avg("goodsUah"),
-      turnoverUah: avg("turnoverUah"),
-    };
-  }
-  return out;
-}
+export type GrowthInput = { memberId: string; growthPct: number };
 
-export type PlanInput = { memberId: string } & PlanValues;
-
-/** Перевірка людей + два запити в транзакції: старі плани цих людей за місяць замінюються новими. false — є не майстер. */
-export async function saveMasterPlans(month: string, plans: PlanInput[], updatedByName: string): Promise<boolean> {
-  const ids = plans.map((p) => p.memberId);
+/** Перевірка людей + два запити в транзакції: відсотки цих людей за місяць замінюються новими. false — є не майстер. */
+export async function saveGrowth(month: string, items: GrowthInput[], updatedByName: string): Promise<boolean> {
+  const ids = items.map((p) => p.memberId);
   const known = await prisma.teamMember.count({ where: { id: { in: ids }, salonRole: "master" } });
   if (known !== ids.length) return false;
-  const filled = plans.filter((p) => planTurnover(p) != null);
   await prisma.$transaction([
     prisma.teamMasterPlan.deleteMany({ where: { month, teamMemberId: { in: ids } } }),
     prisma.teamMasterPlan.createMany({
-      data: filled.map((p) => ({
-        teamMemberId: p.memberId,
-        month,
-        servicesUah: p.servicesUah,
-        hairUah: p.hairUah,
-        goodsUah: p.goodsUah,
-        turnoverUah: p.turnoverUah,
-        updatedByName,
-      })),
+      data: items.map((p) => ({ teamMemberId: p.memberId, month, growthPct: p.growthPct, updatedByName })),
     }),
   ]);
-  console.log(`[team/kpi] Плани ${month}: збережено ${filled.length}, прибрано ${plans.length - filled.length}`);
+  console.log(`[team/kpi] Зростання плану ${month}: збережено для ${items.length}`);
   return true;
 }
