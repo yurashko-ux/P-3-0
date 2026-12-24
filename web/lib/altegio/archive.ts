@@ -643,6 +643,101 @@ export async function syncArchiveFinance(
   return upserted;
 }
 
+/** Складські операції Altegio за період (усі сторінки). */
+export async function fetchAltegioStorageTransactions(companyId: string, from: string, to: string): Promise<Record<string, unknown>[]> {
+  const pageSize = 1000;
+  const out: Record<string, unknown>[] = [];
+  for (let page = 1; page <= 100; page += 1) {
+    const qs = new URLSearchParams({ start_date: from, end_date: to, page: String(page), count: String(pageSize) });
+    const raw = await altegioFetch<unknown>(`/storages/transactions/${companyId}?${qs.toString()}`, { method: "GET" });
+    const rows = unwrapList(raw).filter((item) => item && typeof item === "object") as Record<string, unknown>[];
+    out.push(...rows);
+    if (rows.length < pageSize) break;
+    await sleep(150);
+  }
+  return out;
+}
+
+function intOrNull(value: unknown): number | null {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : null;
+}
+
+function nestedId(value: unknown): number | null {
+  return value && typeof value === "object" ? intOrNull((value as Record<string, unknown>).id) : null;
+}
+
+function nestedTitle(value: unknown): string | null {
+  if (!value || typeof value !== "object") return null;
+  const bag = value as Record<string, unknown>;
+  const title = String(bag.title ?? bag.name ?? "").trim();
+  return title || null;
+}
+
+/** Архів руху складу Altegio: помісячно з курсором "storage" (місяць, до якого залито). */
+export async function syncArchiveStorage(
+  companyId = String(resolveJournalCompanyId()),
+  earliestRecordDay?: string | null,
+  maxMonths = 1000,
+): Promise<number> {
+  const from = earliestRecordDay || (await readCursor(companyId, "earliest")) || "2015-01-01";
+  const today = kyivToday();
+  const doneThrough = await readCursor(companyId, "storage");
+  let upserted = 0;
+  let processed = 0;
+  let lastKey = doneThrough;
+  await saveCursor(companyId, "storage", doneThrough, "running");
+  for (const month of eachMonth(from, today)) {
+    if (doneThrough && month.key < doneThrough) continue;
+    const rows = await fetchAltegioStorageTransactions(companyId, month.start, month.end);
+    for (const raw of rows) {
+      const altegioId = intOrNull(raw.id);
+      if (!altegioId) continue;
+      const created = parseDate(raw.create_date);
+      // Календарна дата салону, як фільтрує сам Altegio (без перерахунку пояса — інакше північ перескакує)
+      const kyivDay = /^\d{4}-\d{2}-\d{2}/.test(String(raw.create_date || ""))
+        ? String(raw.create_date).slice(0, 10)
+        : month.start;
+      const data = {
+        documentId: intOrNull(raw.document_id),
+        typeId: intOrNull(raw.type_id),
+        typeTitle: String(raw.type || "").trim() || null,
+        kyivDay,
+        occurredAt: created,
+        goodId: nestedId(raw.good),
+        goodTitle: nestedTitle(raw.good),
+        storageId: nestedId(raw.storage),
+        storageTitle: nestedTitle(raw.storage),
+        amount: Number(raw.amount) || 0,
+        costPerUnit: numOrNull(raw.cost_per_unit),
+        cost: numOrNull(raw.cost),
+        discount: numOrNull(raw.discount),
+        recordId: intOrNull(raw.record_id),
+        clientId: nestedId(raw.client),
+        masterId: nestedId(raw.master),
+        deleted: Boolean(raw.deleted),
+        rawData: raw as object,
+        syncedAt: new Date(),
+      };
+      await prisma.altegioStorageTransactionArchive.upsert({
+        where: { companyId_altegioId: { companyId, altegioId } },
+        create: { companyId, altegioId, ...data },
+        update: data,
+      });
+      upserted += 1;
+    }
+    processed += 1;
+    lastKey = month.key;
+    await saveCursor(companyId, "storage", month.key, "running", `місяць ${month.key}: ${rows.length}`);
+    console.log(`[altegio/archive] Склад ${month.key}: ${rows.length} операцій`);
+    await sleep(200);
+    if (processed >= maxMonths) break;
+  }
+  const finished = !lastKey || lastKey >= today.slice(0, 7);
+  await saveCursor(companyId, "storage", lastKey || today.slice(0, 7), finished ? "success" : "running", `upserted=${upserted}`);
+  return upserted;
+}
+
 export async function reconcileArchiveMonths(
   companyId = String(resolveJournalCompanyId()),
   earliestRecordDay?: string | null,
@@ -723,7 +818,28 @@ export async function reconcileArchiveMonths(
         checkedAt: new Date(),
       },
     });
-    checks += 2;
+    const storageApi = await fetchAltegioStorageTransactions(companyId, month.start, month.end).catch(() => null);
+    const storageDb = await prisma.altegioStorageTransactionArchive.count({
+      where: { companyId, kyivDay: { gte: month.start, lte: month.end } },
+    });
+    await prisma.altegioArchiveMonthCheck.upsert({
+      where: { companyId_kyivMonth_kind: { companyId, kyivMonth: month.key, kind: "storage" } },
+      create: {
+        companyId,
+        kyivMonth: month.key,
+        kind: "storage",
+        apiCount: storageApi?.length ?? 0,
+        dbCount: storageDb,
+        note: storageApi ? null : "Altegio не відповів",
+      },
+      update: {
+        apiCount: storageApi?.length ?? 0,
+        dbCount: storageDb,
+        note: storageApi ? null : "Altegio не відповів",
+        checkedAt: new Date(),
+      },
+    });
+    checks += 3;
     processed += 1;
     lastKey = month.key;
     await saveCursor(companyId, "reconcile", month.key, "running", `перевірок ${checks}`);
@@ -903,6 +1019,10 @@ export async function runAltegioArchiveSlice(): Promise<{ step: string }> {
   if ((await cursorStatus(companyId, "finance")) !== "success") {
     await syncArchiveFinance(companyId, earliest, 1);
     return { step: "finance" };
+  }
+  if ((await cursorStatus(companyId, "storage")) !== "success") {
+    await syncArchiveStorage(companyId, earliest, 3);
+    return { step: "storage" };
   }
   if ((await cursorStatus(companyId, "reconcile")) !== "success") {
     await reconcileArchiveMonths(companyId, earliest, 2);

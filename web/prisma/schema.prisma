@@ -444,21 +444,21 @@ model AltegioRecord {
 /// Канонічна послуга Kresco (журнал / Direct / онлайн-запис).
 /// source=mapped — згрупована з Altegio; source=kresco — створена лише в Kresco (без Altegio).
 model SalonService {
-  id          String   @id @default(uuid())
-  title       String
+  id                      String   @id @default(uuid())
+  title                   String
   /// consultation | hair | other
-  kind        String   @default("other")
-  durationSec Int      @default(3600)
+  kind                    String   @default("other")
+  durationSec             Int      @default(3600)
   /// Повна ціна Kresco (UAH); не півціна варіантів Altegio
-  salePrice   Float    @default(0)
-  isActive    Boolean  @default(true)
+  salePrice               Float    @default(0)
+  isActive                Boolean  @default(true)
   /// mapped | kresco
-  source      String   @default("mapped")
+  source                  String   @default("mapped")
   /// Послуга лише в Kresco: під якою послугою Altegio дублювати рядок (сума — з рядка Kresco)
   altegioWriteAsServiceId Int?
   altegioWriteAsTitle     String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
 
   lines        SalonAppointmentLine[]
   altegioLinks SalonServiceAltegioLink[]
@@ -567,16 +567,16 @@ model SalonAppointmentParticipant {
 
 /// Товари в записі (до/разом із касою). Списання зі складу — при checkout.
 model SalonAppointmentGoodLine {
-  id            String  @id @default(uuid())
-  appointmentId String
-  productId     String
-  storageId     String
-  title         String
-  quantity      Float   @default(1)
-  salePrice     Float   @default(0)
-  altegioGoodId Int?
+  id                String  @id @default(uuid())
+  appointmentId     String
+  productId         String
+  storageId         String
+  title             String
+  quantity          Float   @default(1)
+  salePrice         Float   @default(0)
+  altegioGoodId     Int?
   /// JSON-масив altegioStaffId продавців цього рядка (opt-out від команди запису)
-  staffIdsJson  String?
+  staffIdsJson      String?
   /// JSON-масив id працівників Kresco (TeamMember) продавців рядка. Тригер БД заповнює зі staffIdsJson.
   teamMemberIdsJson String?
 
@@ -610,19 +610,19 @@ model SalonAppointmentChangeLog {
 }
 
 model SalonAppointmentLine {
-  id               String  @id @default(uuid())
-  appointmentId    String
-  serviceId        String?
-  altegioServiceId Int?
-  title            String
-  amount           Float   @default(1)
+  id                String  @id @default(uuid())
+  appointmentId     String
+  serviceId         String?
+  altegioServiceId  Int?
+  title             String
+  amount            Float   @default(1)
   /// Підсумкова сума рядка (після знижки) — для каси / «До сплати»
-  cost             Float   @default(0)
+  cost              Float   @default(0)
   /// Базова ціна за од. до знижки (для UI як у Altegio)
-  firstCost        Float   @default(0)
-  discountPercent  Float   @default(0)
+  firstCost         Float   @default(0)
+  discountPercent   Float   @default(0)
   /// JSON-масив altegioStaffId виконавців цього рядка (opt-out від команди запису)
-  staffIdsJson     String?
+  staffIdsJson      String?
   /// JSON-масив id працівників Kresco (TeamMember) виконавців рядка. Тригер БД заповнює зі staffIdsJson.
   teamMemberIdsJson String?
 
@@ -1665,6 +1665,40 @@ model AltegioArchiveCursor {
   @@unique([companyId, syncKey])
   @@index([status])
   @@map("altegio_archive_cursors")
+}
+
+/// Архів складських операцій Altegio (прийом, продаж, списання, переміщення) — історія руху складу до переходу на Kresco.
+model AltegioStorageTransactionArchive {
+  id           String    @id @default(uuid())
+  companyId    String
+  altegioId    Int
+  documentId   Int?
+  /// Тип операції Altegio (type_id): 1 продаж, 2/3 прийом, …; typeTitle — назва
+  typeId       Int?
+  typeTitle    String?
+  kyivDay      String
+  occurredAt   DateTime?
+  goodId       Int?
+  goodTitle    String?
+  storageId    Int?
+  storageTitle String?
+  /// Кількість зі знаком (мінус — витрата зі складу)
+  amount       Float     @default(0)
+  costPerUnit  Float?
+  cost         Float?
+  discount     Float?
+  recordId     Int?
+  clientId     Int?
+  masterId     Int?
+  deleted      Boolean   @default(false)
+  rawData      Json
+  syncedAt     DateTime  @default(now())
+
+  @@unique([companyId, altegioId])
+  @@index([companyId, kyivDay])
+  @@index([goodId])
+  @@index([documentId])
+  @@map("altegio_storage_transaction_archive")
 }
 
 /// Звірка місяця: скільки віддав Altegio і скільки лежить в архіві.
