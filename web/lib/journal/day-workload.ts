@@ -54,7 +54,7 @@ export function unionMinutes(intervals: Interval[]): number {
   return total;
 }
 
-function clipToSlots(start: number, end: number, slots: Interval[]): Interval[] {
+export function clipToSlots(start: number, end: number, slots: Interval[]): Interval[] {
   const out: Interval[] = [];
   for (const [slotStart, slotEnd] of slots) {
     const from = Math.max(start, slotStart);

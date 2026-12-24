@@ -1235,6 +1235,7 @@ model TeamMember {
   financeOperationLines     FinanceOperationLine[]        @relation("OperationLineTeamMember")
   payEntries                TeamPayEntry[]
   mcpKeys                   McpApiKey[]                   @relation("McpKeyHolderMember")
+  masterPlans               TeamMasterPlan[]
 
   @@index([salonRole])
   @@index([isActive])
@@ -1243,6 +1244,29 @@ model TeamMember {
   @@index([paySchemeId])
   @@index([instagramUsername])
   @@map("team_members")
+}
+
+/// Місячний план продажів майстра (сторінка «Команда → KPI майстрів»). null = план не поставлено.
+model TeamMasterPlan {
+  id            String   @id @default(uuid())
+  teamMemberId  String
+  /// YYYY-MM
+  month         String
+  servicesUah   Float?
+  hairUah       Float?
+  /// Товари без волосся
+  goodsUah      Float?
+  /// null = сума трьох частин
+  turnoverUah   Float?
+  updatedByName String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  teamMember TeamMember @relation(fields: [teamMemberId], references: [id], onDelete: Cascade)
+
+  @@unique([teamMemberId, month])
+  @@index([month])
+  @@map("team_master_plans")
 }
 
 /// Налаштування видимості журналу в Telegram-боті /master: viewer бачить записи target.
