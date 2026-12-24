@@ -426,6 +426,8 @@ export async function syncArchiveVisitPayments(
   maxBatches = 100000,
 ): Promise<number> {
   const companyIdNum = Number(companyId);
+  // Лише минулі записи: майбутній, просканований зараз, лишився б назавжди «без оплат»
+  const today = kyivToday();
   let stored = 0;
   let errors = 0;
   await saveCursor(companyId, "visit-payments", "", "running");
@@ -437,7 +439,7 @@ export async function syncArchiveVisitPayments(
       FROM "salon_appointments" a
       LEFT JOIN "altegio_visit_payment_scans" s
         ON s."altegioRecordId" = a."altegioRecordId" AND s."companyId" = ${companyId}
-      WHERE a."altegioRecordId" IS NOT NULL AND s."id" IS NULL
+      WHERE a."altegioRecordId" IS NOT NULL AND s."id" IS NULL AND a."kyivDay" <= ${today}
       ORDER BY a."kyivDay" ASC
       LIMIT ${PAYMENT_BATCH}
     `;
@@ -663,10 +665,12 @@ export async function reconcileArchiveMonths(
       count: 1,
       page: 1,
     });
+    // Видалені записи журнал зберігає, а Altegio їх не віддає — не рахуємо
     const dbRecords = await prisma.salonAppointment.count({
       where: {
         altegioRecordId: { not: null },
         kyivDay: { gte: month.start, lte: month.end },
+        status: { not: "deleted" },
       },
     });
     await prisma.altegioArchiveMonthCheck.upsert({
