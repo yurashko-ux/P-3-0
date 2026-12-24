@@ -229,6 +229,50 @@ export async function checkReportsAfterSwitch(state: KrescoModeState, maxDays = 
   }
 }
 
+/**
+ * Архів Altegio (для вимкнення 2.11, перемикання не блокує): звірка кожного місяця
+ * (записи / фінанси / склад) з Altegio, свіжість звірки, історія рахунків клієнтів.
+ */
+export async function checkAltegioArchive(): Promise<ReadinessCheck> {
+  const title = "Архів Altegio повний (перед вимкненням 2.11)";
+  try {
+    const { eachMonth } = await import("@/lib/altegio/archive");
+    const companyId = String(resolveJournalCompanyId());
+    const [earliest, checks, cursors] = await Promise.all([
+      prisma.altegioArchiveCursor.findUnique({ where: { companyId_syncKey: { companyId, syncKey: "earliest" } }, select: { cursor: true } }),
+      prisma.altegioArchiveMonthCheck.findMany({ where: { companyId } }),
+      prisma.altegioArchiveCursor.findMany({ where: { companyId }, select: { syncKey: true, status: true } }),
+    ]);
+    if (!earliest?.cursor) return { key: "altegioArchive", title, status: "warn", detail: "Архів ще не заливали" };
+    const thisMonth = kyivCalendarTodayYmd().slice(0, 7);
+    const months = eachMonth(earliest.cursor, kyivCalendarTodayYmd()).map((m) => m.key).filter((k) => k < thisMonth);
+    const byKey = new Map(checks.map((c) => [`${c.kyivMonth}:${c.kind}`, c]));
+    const problems: string[] = [];
+    for (const month of months) {
+      for (const kind of ["records", "finance", "storage"]) {
+        const c = byKey.get(`${month}:${kind}`);
+        if (!c) problems.push(`${month} ${kind}: не звірено`);
+        else if (c.apiCount !== c.dbCount || (c.note || "").includes("≠") || (c.note || "").includes("не відповів")) {
+          problems.push(`${month} ${kind}: Altegio ${c.apiCount}, архів ${c.dbCount}`);
+        }
+      }
+    }
+    const notDone = cursors.filter((c) => c.status !== "success").map((c) => c.syncKey);
+    const lastCheck = checks.reduce((max, c) => (c.checkedAt > max ? c.checkedAt : max), new Date(0));
+    const ageDays = Math.floor((Date.now() - lastCheck.getTime()) / 86400000);
+    const parts = [
+      problems.length === 0 ? `Місяців звірено: ${months.length}, розбіжностей немає` : `Розбіжності: ${problems.slice(0, 5).join("; ")}${problems.length > 5 ? ` (+${problems.length - 5})` : ""}`,
+      notDone.length ? `Не завершено: ${notDone.join(", ")}` : null,
+      `Остання звірка ${ageDays} дн. тому — перед 2.11 фінальна заливка`,
+      "Історія рахунків клієнтів не залита: потрібні права мережі в Altegio",
+    ].filter(Boolean);
+    return { key: "altegioArchive", title, status: "warn", detail: parts.join(". ").slice(0, 500) };
+  } catch (err) {
+    const message = err instanceof Error ? err.message.replace(/\s+/g, " ") : String(err);
+    return { key: "altegioArchive", title, status: "warn", detail: message.slice(-200) };
+  }
+}
+
 async function checkAltegioCreatedAfterSwitch(state: KrescoModeState): Promise<ReadinessCheck | null> {
   if (state.mode === "altegio" || !state.changedAt) return null;
   const count = await prisma.salonAppointment.count({
@@ -256,6 +300,7 @@ export async function buildReadiness() {
   const servicesPair = await checkServicesAltegioPair();
   const servicesPrice = await checkServicesPrice();
   const reportsAfterSwitch = await checkReportsAfterSwitch(state);
+  const altegioArchive = await checkAltegioArchive();
   const manualChecks: ReadinessCheck[] = MANUAL_ITEMS.map((item) => {
     const mark = manual[item.key];
     return {
@@ -268,7 +313,7 @@ export async function buildReadiness() {
       manual: true,
     };
   });
-  const checks = [token, mirrors, deposits, schedule, servicesPair, servicesPrice, ...manualChecks];
+  const checks = [token, mirrors, deposits, schedule, servicesPair, servicesPrice, altegioArchive, ...manualChecks];
   return {
     state,
     checks,

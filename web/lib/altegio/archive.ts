@@ -993,6 +993,37 @@ async function cursorStatus(companyId: string, syncKey: string): Promise<string>
   return row?.status || "";
 }
 
+/**
+ * Фінальна заливка перед вимкненням Altegio (2.11): курсори відкочуються так, щоб покроковий крон
+ * (`runAltegioArchiveSlice`, /api/cron/sync-altegio-archive) перезалив свіже — усіх клієнтів,
+ * записи й склад за останні 2 місяці, фінансові операції поточного року, оплати нових минулих записів,
+ * і заново звірив усі місяці. Старші дані не перезаливаються (вже звірені).
+ */
+export async function resetArchiveForFinalRun(companyId = String(resolveJournalCompanyId())): Promise<Record<string, string>> {
+  const today = kyivToday();
+  const [y, m] = today.split("-").map(Number);
+  const back = (n: number) => {
+    const d = new Date(Date.UTC(y, m - 1 - n, 1));
+    return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`;
+  };
+  const plan: Record<string, string> = {
+    clients: "1",
+    // visits: місяці ≤ курсора пропускаються → перезалити останні 2
+    visits: back(2),
+    // storage: пропускаються місяці < курсора → перезалити останні 2
+    storage: back(1),
+    // finance: роки ≤ курсора пропускаються → перезалити поточний рік
+    finance: String(y - 1),
+    "visit-payments": "",
+    reconcile: "",
+  };
+  for (const [syncKey, cursor] of Object.entries(plan)) {
+    await saveCursor(companyId, syncKey, cursor, "running", `фінальна заливка ${today}`);
+  }
+  console.log("[altegio/archive] Курсори відкочено для фінальної заливки", plan);
+  return plan;
+}
+
 /** Один крок заливи. Крон на Vercel кличе це, доки статус не стане done. */
 export async function runAltegioArchiveSlice(): Promise<{ step: string }> {
   const companyId = String(resolveJournalCompanyId());
