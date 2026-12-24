@@ -233,6 +233,40 @@ async function purgeAutoDepositMatchesForCashAltegio(
 /**
  * Ідемпотентне автозведення завдатків: upsert у BankAltegioDepositMatch.
  */
+/**
+ * Записи клієнток з журналу Kresco у формі записів Altegio — для пошуку найближчого запису після поповнення.
+ * Видалений запис позначаємо deleted, «не прийшла» — attendance −1 (як в Altegio).
+ */
+export async function loadKrescoClientRecords(
+  altegioClientIds: number[],
+): Promise<Map<number, Awaited<ReturnType<typeof getClientRecords>>>> {
+  const out = new Map<number, Awaited<ReturnType<typeof getClientRecords>>>();
+  if (altegioClientIds.length === 0) return out;
+  const rows = await prisma.salonAppointment.findMany({
+    where: { altegioClientId: { in: altegioClientIds } },
+    select: { altegioClientId: true, altegioRecordId: true, altegioVisitId: true, datetime: true, status: true, attendance: true },
+  });
+  for (const id of altegioClientIds) out.set(id, []);
+  for (const row of rows) {
+    if (row.altegioClientId == null) continue;
+    out.get(row.altegioClientId)?.push({
+      record_id: row.altegioRecordId,
+      date: row.datetime.toISOString(),
+      create_date: null,
+      visit_id: row.altegioVisitId,
+      last_change_date: null,
+      services: [],
+      attendance: row.attendance ?? 0,
+      deleted: row.status === "deleted",
+    });
+  }
+  console.log("[deposit-incoming-reconcile] Записи клієнток з журналу Kresco", {
+    clients: altegioClientIds.length,
+    records: rows.length,
+  });
+  return out;
+}
+
 export async function syncDepositIncomingMatches(
   options: { dryRun?: boolean; matchedBy?: string | null; preview?: IncomingReconciliationPreview } = {},
 ): Promise<SyncDepositIncomingMatchesResult> {
@@ -276,7 +310,8 @@ export async function syncDepositIncomingMatches(
   }
 
   const clientIdByTransactionId = new Map<number, number>();
-  if (await isKrescoMaster()) {
+  const krescoMaster = await isKrescoMaster();
+  if (krescoMaster) {
     // Після перемикання на Kresco клієнт поповнення — з реєстру завдатків, без запиту в Altegio.
     const kresco = await loadKrescoIncomeAsAltegioRows({ dateFrom: preview.dateFrom, dateTo: preview.dateTo });
     for (const [id, clientId] of kresco.clientIdByReconcileId) clientIdByTransactionId.set(id, clientId);
@@ -321,9 +356,15 @@ export async function syncDepositIncomingMatches(
     ...new Set(candidates.map((c) => c.clientId).filter((id): id is number => id != null)),
   ];
 
+  // Після перемикання записи клієнтки — з журналу Kresco, без запитів в Altegio
+  if (krescoMaster) {
+    for (const [clientId, records] of await loadKrescoClientRecords(uniqueClientIds)) {
+      recordsCache.set(clientId, records);
+    }
+  }
   const batchSize = 5;
   const delayMs = 200;
-  for (let index = 0; index < uniqueClientIds.length; index += batchSize) {
+  for (let index = 0; !krescoMaster && index < uniqueClientIds.length; index += batchSize) {
     const batch = uniqueClientIds.slice(index, index + batchSize);
     await Promise.all(
       batch.map(async (clientId) => {
