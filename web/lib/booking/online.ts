@@ -1,4 +1,6 @@
 // Онлайн-запис (етап 7): слоти + dual-write через журнал.
+// Майстри — за ключем працівника (номер Altegio або "tm:<id Kresco>"), вільний час — у межах графіка Kresco.
+// Після перемикання на Kresco клієнт створюється в Kresco; в Altegio — при дублі запису, якщо вдасться.
 
 import { prisma } from "@/lib/prisma";
 import { normalizePhone } from "@/lib/binotel/normalize-phone";
@@ -17,6 +19,8 @@ import {
   isCalendarMaster,
 } from "@/lib/journal/staff";
 import { isHiddenJournalStaff, loadHiddenStaffIndex } from "@/lib/team/hidden-staff";
+import { normalizeStaffKeys, parseStaffKey, staffKeyOf } from "@/lib/journal/staff-key";
+import { isKrescoMaster } from "@/lib/kresco-mode";
 
 export const BOOKING_START_HOUR = 9;
 export const BOOKING_END_HOUR = 20;
@@ -59,9 +63,10 @@ function rangesOverlap(aStart: number, aEnd: number, bStart: number, bEnd: numbe
 }
 
 export async function listBookableMasters() {
-  const [staff, hidden] = await Promise.all([listJournalStaff(), loadHiddenStaffIndex()]);
+  // withKrescoOnly: після перемикання — і працівники лише в Kresco (ключ "tm:<id>")
+  const [staff, hidden] = await Promise.all([listJournalStaff({ withKrescoOnly: true }), loadHiddenStaffIndex()]);
   return staff.filter((s) => hasAssignedPosition(s) && isCalendarMaster(s) && !isHiddenJournalStaff(hidden, s)).map((s) => ({
-    id: String(s.altegioStaffId),
+    id: s.id,
     name: s.name,
     altegioStaffId: s.altegioStaffId,
   }));
@@ -113,30 +118,53 @@ export function listBookableDays(): string[] {
   return days;
 }
 
+/** Робочі інтервали майстра в цей день з графіка Kresco (хвилини від півночі). Немає рядка — вихідний. */
+async function workIntervals(staffKey: string, day: string): Promise<Array<{ start: number; end: number }>> {
+  const ref = parseStaffKey(staffKey);
+  const row = ref.teamMemberId
+    ? await prisma.teamWorkDay.findUnique({ where: { teamMemberId_kyivDay: { teamMemberId: ref.teamMemberId, kyivDay: day } } })
+    : ref.altegioStaffId
+      ? await prisma.teamWorkDay.findUnique({ where: { altegioStaffId_kyivDay: { altegioStaffId: ref.altegioStaffId, kyivDay: day } } })
+      : null;
+  const slots = Array.isArray(row?.slots) ? (row!.slots as Array<{ from?: string; to?: string }>) : [];
+  return slots
+    .filter((x) => /^\d{2}:\d{2}$/.test(String(x.from)) && /^\d{2}:\d{2}$/.test(String(x.to)))
+    .map((x) => ({ start: hmToMin(String(x.from)), end: hmToMin(String(x.to)) }))
+    .filter((x) => x.end > x.start);
+}
+
 export async function listAvailableSlots(params: {
   day: string;
-  staffId: number;
+  /** Ключ працівника: номер Altegio або "tm:<id Kresco>" */
+  staffId: string | number;
   durationSec: number;
 }): Promise<string[]> {
   const day = String(params.day || "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error("Некоректна дата");
-  const staffId = Number(params.staffId) || 0;
-  if (!(staffId > 0)) throw new Error("Оберіть майстра");
+  const staffKey = normalizeStaffKeys([params.staffId])[0] || "";
+  if (!staffKey) throw new Error("Оберіть майстра");
   const durationMin = Math.max(15, Math.round((Number(params.durationSec) || 3600) / 60));
 
-  try {
-    const { syncAppointmentsRangeFromAltegio } = await import("@/lib/journal");
-    await syncAppointmentsRangeFromAltegio({ startDate: day, endDate: day, enrich: false });
-  } catch (err) {
-    console.warn(
-      "[booking] Денна синхронізація перед слотами:",
-      err instanceof Error ? err.message : err,
-    );
+  // До перемикання записи можуть з'явитись прямо в Altegio — підтягуємо день; після — журнал Kresco головний
+  if (!(await isKrescoMaster())) {
+    try {
+      const { syncAppointmentsRangeFromAltegio } = await import("@/lib/journal");
+      await syncAppointmentsRangeFromAltegio({ startDate: day, endDate: day, enrich: false });
+    } catch (err) {
+      console.warn(
+        "[booking] Денна синхронізація перед слотами:",
+        err instanceof Error ? err.message : err,
+      );
+    }
   }
+
+  const work = await workIntervals(staffKey, day);
+  if (work.length === 0) return [];
 
   const appointments = await listAppointmentsForDay(day);
   const busy = appointments
-    .filter((a) => Number(a.altegioStaffId) === staffId)
+    // Майстер зайнятий і як основний, і як учасник запису «в 4 руки»
+    .filter((a) => a.staffKey === staffKey || a.participants.some((p) => staffKeyOf(p) === staffKey))
     .map((a) => {
       const startHm = new Intl.DateTimeFormat("sv-SE", {
         timeZone: "Europe/Kyiv",
@@ -151,9 +179,13 @@ export async function listAvailableSlots(params: {
 
   const now = kyivNowParts();
   const slots: string[] = [];
-  for (let t = BOOKING_START_HOUR * 60; t + durationMin <= BOOKING_END_HOUR * 60; t += BOOKING_SLOT_STEP_MIN) {
+  // Межі — графік майстра (раніше фіксовано 9:00–20:00)
+  const dayStart = Math.min(...work.map((w) => w.start));
+  const dayEnd = Math.max(...work.map((w) => w.end));
+  for (let t = dayStart; t + durationMin <= dayEnd; t += BOOKING_SLOT_STEP_MIN) {
     if (day === now.ymd && t <= now.minutes) continue;
     const end = t + durationMin;
+    if (!work.some((w) => t >= w.start && end <= w.end)) continue;
     const conflict = busy.some((b) => rangesOverlap(t, end, b.start, b.end));
     if (!conflict) slots.push(minToHm(t));
   }
@@ -196,13 +228,24 @@ async function resolveDefaultStatusId(): Promise<string> {
 export async function ensureBookingClient(params: {
   name: string;
   phone: string;
-}): Promise<{ directClientId: string; altegioClientId: number }> {
+}): Promise<{ directClientId: string; altegioClientId: number | null }> {
   const phoneNorm = normalizePhone(params.phone);
   if (!/^380\d{9}$/.test(phoneNorm)) {
     throw new Error("Телефон у форматі +380XXXXXXXXX");
   }
   const name = String(params.name || "").trim();
   if (name.length < 2) throw new Error("Вкажіть імʼя");
+
+  // Після перемикання клієнт — у Kresco; в Altegio його створить дубль запису (за телефоном), якщо вдасться
+  if (await isKrescoMaster()) {
+    const existing = await findDirectClientByPhone(phoneNorm);
+    if (existing) {
+      console.log(`[booking] Клієнт за телефоном ${existing.id} (Kresco головний)`);
+      return { directClientId: existing.id, altegioClientId: existing.altegioClientId ?? null };
+    }
+    const created = await createBookingDirectClient(name, phoneNorm, null);
+    return { directClientId: created, altegioClientId: null };
+  }
 
   const { altegioClientId } = await ensureAltegioClientId({
     name,
@@ -235,6 +278,12 @@ export async function ensureBookingClient(params: {
     return { directClientId: byPhone.id, altegioClientId };
   }
 
+  const createdId = await createBookingDirectClient(name, phoneNorm, altegioClientId);
+  return { directClientId: createdId, altegioClientId };
+}
+
+/** Нова картка Direct для онлайн-запису (altegioClientId — null після перемикання). */
+async function createBookingDirectClient(name: string, phoneNorm: string, altegioClientId: number | null): Promise<string> {
   const nowIso = new Date().toISOString();
   const nameParts = name.split(/\s+/).filter(Boolean);
   const statusId = await resolveDefaultStatusId();
@@ -253,12 +302,12 @@ export async function ensureBookingClient(params: {
     visitedSalon: false,
     signedUpForPaidService: false,
     includeInNewLeadsKpi: false,
-    altegioClientId,
+    ...(altegioClientId ? { altegioClientId } : {}),
     comment: "онлайн-запис",
   };
   await saveDirectClient(client, "online-booking", { source: "book" }, { skipAltegioMetricsSync: true });
-  console.log(`[booking] ✅ Direct клієнт ${client.id} linked altegio=${altegioClientId}`);
-  return { directClientId: client.id, altegioClientId };
+  console.log(`[booking] ✅ Direct клієнт ${client.id} linked altegio=${altegioClientId ?? "—"}`);
+  return client.id;
 }
 
 export async function createOnlineBooking(params: {
@@ -284,7 +333,7 @@ export async function createOnlineBooking(params: {
 
   const slots = await listAvailableSlots({
     day,
-    staffId: Number(params.staffId),
+    staffId: params.staffId,
     durationSec: service.durationSec || 3600,
   });
   if (!slots.includes(time)) {

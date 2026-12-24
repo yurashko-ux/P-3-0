@@ -61,10 +61,10 @@ export async function GET(req: NextRequest) {
       }
       const slots = await listAvailableSlots({
         day,
-        staffId: Number(staffId),
+        staffId,
         durationSec,
       });
-      return NextResponse.json({ ok: true, day, staffId: Number(staffId), slots });
+      return NextResponse.json({ ok: true, day, staffId, slots });
     }
 
     const [masters, services, days] = await Promise.all([
