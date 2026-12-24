@@ -20,7 +20,9 @@ export async function GET(req: NextRequest) {
     await ensureCanonicalServicesSeeded();
     const includeInactive = req.nextUrl.searchParams.get("all") === "1";
     const services = await listSalonServices(includeInactive);
-    return NextResponse.json({ ok: true, services });
+    // Після перемикання каталог веде Kresco: сторінка ховає кнопки імпорту з Altegio
+    const { isKrescoMaster } = await import("@/lib/kresco-mode");
+    return NextResponse.json({ ok: true, services, altegioImportDisabled: await isKrescoMaster() });
   } catch (err) {
     console.error("[api/admin/journal/services] GET error:", err);
     return NextResponse.json({ ok: false, error: err instanceof Error ? err.message : "Помилка послуг" }, { status: 500 });
@@ -81,6 +83,18 @@ export async function POST(req: NextRequest) {
         salePrice: Number(body.salePrice) || 0,
       });
       return NextResponse.json({ ok: true, service });
+    }
+
+    // Після перемикання імпорт каталогу з Altegio вимкнено: Kresco головний (повний імпорт міг би переписати послуги)
+    const isImport = body.action === "catalogPreview" || body.action === "catalogImport" || !body.action;
+    if (isImport) {
+      const { isKrescoMaster } = await import("@/lib/kresco-mode");
+      if (await isKrescoMaster()) {
+        return NextResponse.json(
+          { ok: false, error: "Після перемикання на Kresco каталог ведеться в Kresco — імпорт з Altegio вимкнено" },
+          { status: 409 },
+        );
+      }
     }
 
     // Повний імпорт каталогу Altegio: спершу перегляд (без запису), потім запис

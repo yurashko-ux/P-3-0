@@ -104,6 +104,8 @@ export default function JournalServicesPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [importing, setImporting] = useState(false);
+  // Після перемикання на Kresco імпорт каталогу з Altegio вимкнено
+  const [altegioImportDisabled, setAltegioImportDisabled] = useState(false);
   /** Повний імпорт каталогу Altegio: перегляд змін перед записом */
   const [catalog, setCatalog] = useState<CatalogResult | null>(null);
   const [catalogBusy, setCatalogBusy] = useState(false);
@@ -138,6 +140,7 @@ export default function JournalServicesPage() {
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error(json.error || "Помилка");
       setServices(json.services || []);
+      setAltegioImportDisabled(Boolean(json.altegioImportDisabled));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Помилка");
     } finally {
@@ -440,12 +443,18 @@ export default function JournalServicesPage() {
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className={navTileClass(false)} disabled={importing} onClick={() => void importFromAltegio()}>
-          {importing ? "Імпорт…" : "Оновити мапінг з Altegio"}
-        </button>
-        <button type="button" className={navTileClass(false)} disabled={catalogBusy} onClick={() => void runCatalogImport(false)}>
-          {catalogBusy && !catalog ? "Читаю Altegio…" : "Імпортувати послуги з Altegio"}
-        </button>
+        {altegioImportDisabled ? (
+          <span className="text-[11px] text-gray-500">Каталог ведеться в Kresco — імпорт з Altegio вимкнено</span>
+        ) : (
+          <>
+            <button type="button" className={navTileClass(false)} disabled={importing} onClick={() => void importFromAltegio()}>
+              {importing ? "Імпорт…" : "Оновити мапінг з Altegio"}
+            </button>
+            <button type="button" className={navTileClass(false)} disabled={catalogBusy} onClick={() => void runCatalogImport(false)}>
+              {catalogBusy && !catalog ? "Читаю Altegio…" : "Імпортувати послуги з Altegio"}
+            </button>
+          </>
+        )}
         <p className="min-w-[240px] flex-1 text-[10px] leading-snug text-gray-500">
           Каталог послуг Kresco. Кілька варіантів Altegio («4 руки», «2 майстри») зведено в одну послугу — мапінг потрібен для
           dual-write. Назву, тип, тривалість і ціну міняйте прямо в таблиці. Ціна — повна ціна Kresco.
