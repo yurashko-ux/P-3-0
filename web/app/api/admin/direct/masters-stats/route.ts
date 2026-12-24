@@ -191,6 +191,12 @@ function getPaidSumBreakdown(client: {
   return [{ masterName: '', sumUAH: totalCost }];
 }
 
+/** Попередній календарний день (YYYY-MM-DD). */
+function dayBeforeKyiv(ymd: string): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+}
+
 function addMonths(monthKey: string, deltaMonths: number): string {
   // monthKey: YYYY-MM
   const [yStr, mStr] = monthKey.split('-');
@@ -424,8 +430,27 @@ export async function GET(req: NextRequest) {
     const nextMonthKey = month ? addMonths(month, 1) : '';
     const plus2MonthKey = month ? addMonths(month, 2) : '';
     /** Якщо буде Altegio-МТД — не додавати в колонку суми з Direct paidService (інакше «без змін» при тих самих цифрах). */
-    const mtdAltegioLocationId = monthToDateCutoffDay ? resolveAltegioLocationIdNumeric() : null;
-    const skipDirectPaidBreakdownForMtd = !!(monthToDateCutoffDay && mtdAltegioLocationId);
+    // Змішаний період: дні до перемикання на Kresco — з Altegio, з дня перемикання — з чеків Kresco
+    const { getKrescoModeState } = await import('@/lib/kresco-mode');
+    const krescoState = await getKrescoModeState();
+    const switchKyivDay =
+      krescoState.mode !== 'altegio' && krescoState.changedAt ? kyivDayFromISO(krescoState.changedAt) || '' : '';
+    const krescoMtdFrom =
+      monthToDateCutoffDay && switchKyivDay && switchKyivDay <= monthToDateCutoffDay
+        ? switchKyivDay > selectedMonthBounds.start
+          ? switchKyivDay
+          : selectedMonthBounds.start
+        : '';
+    /** Кінець періоду для Altegio: '' — весь період уже в Kresco. */
+    const altegioMtdEnd = !monthToDateCutoffDay
+      ? ''
+      : !krescoMtdFrom
+        ? monthToDateCutoffDay
+        : krescoMtdFrom > selectedMonthBounds.start
+          ? dayBeforeKyiv(krescoMtdFrom)
+          : '';
+    const mtdAltegioLocationId = altegioMtdEnd ? resolveAltegioLocationIdNumeric() : null;
+    const skipDirectPaidBreakdownForMtd = !!(monthToDateCutoffDay && (mtdAltegioLocationId || krescoMtdFrom));
 
     const pickStaffForSums = (g: any): { staffId: number | null; staffName: string } | null => {
       // Для сум: беремо latest non-admin, а якщо його нема — fallback на admin (але без “невідомого”)
@@ -627,7 +652,7 @@ export async function GET(req: NextRequest) {
     let altegioMtdZReportDaysOk = 0;
     let altegioMtdFromDaily = 0;
     let altegioMtdFromCalculationFallback = 0;
-    if (monthToDateCutoffDay) {
+    if (altegioMtdEnd) {
       const locationId = mtdAltegioLocationId;
       if (locationId) {
         for (const r of rowsByMasterId.values()) {
@@ -652,7 +677,7 @@ export async function GET(req: NextRequest) {
             locationId,
             m.altegioStaffId,
             selectedMonthBounds.start,
-            monthToDateCutoffDay,
+            altegioMtdEnd,
           );
           if (pr.ok) {
             ensureRow(m.id, m.name, m.role).turnoverMonthToDateUAH = Math.round(pr.incomeUAH * 100) / 100;
@@ -676,7 +701,7 @@ export async function GET(req: NextRequest) {
               locationId,
               m.altegioStaffId,
               selectedMonthBounds.start,
-              monthToDateCutoffDay,
+              altegioMtdEnd,
             );
             if (cr.ok) {
               ensureRow(m.id, m.name, m.role).turnoverMonthToDateUAH = Math.round(cr.incomeUAH * 100) / 100;
@@ -692,7 +717,7 @@ export async function GET(req: NextRequest) {
           zReportForMtd = await fetchZReportMtdTurnoverByMasterId(
             locationId,
             selectedMonthBounds.start,
-            monthToDateCutoffDay,
+            altegioMtdEnd,
           );
 
           if (zReportForMtd.ok) {
@@ -712,7 +737,7 @@ export async function GET(req: NextRequest) {
               month,
               locationId,
               periodStart: selectedMonthBounds.start,
-              periodEnd: monthToDateCutoffDay,
+              periodEnd: altegioMtdEnd,
               zDaysRequested: zReportForMtd.daysRequested,
               zDaysSucceeded: zReportForMtd.daysSucceeded,
             });
@@ -729,7 +754,7 @@ export async function GET(req: NextRequest) {
           recordsMtd = await fetchRecordsMtdTurnoverByStaffId(
             locationId,
             selectedMonthBounds.start,
-            monthToDateCutoffDay,
+            altegioMtdEnd,
             { countPerPage: 100, delayMs: 100, maxPages: 200 },
           );
           if (recordsMtd.ok) {
@@ -788,7 +813,7 @@ export async function GET(req: NextRequest) {
               : await fetchZReportMtdTurnoverByMasterId(
                   locationId,
                   selectedMonthBounds.start,
-                  monthToDateCutoffDay,
+                  altegioMtdEnd,
                 );
 
           if (zDiscountSrc.ok) {
@@ -810,7 +835,7 @@ export async function GET(req: NextRequest) {
             const disc = await fetchMtdDiscountSourcesByStaffId(
               locationId,
               selectedMonthBounds.start,
-              monthToDateCutoffDay,
+              altegioMtdEnd,
               { countPerPage: 100, delayMs: 100, maxPages: 200 },
               recordsMtd != null && recordsMtd.ok ? recordsMtd : null,
             );
@@ -849,6 +874,32 @@ export async function GET(req: NextRequest) {
           '[direct/masters-stats] ⚠️ МТД колонка C: немає location id (ALTEGIO_COMPANY_ID / PARTNER_ID) — лише Direct fallback',
         );
       }
+    }
+
+    // З дня перемикання — оборот (послуги + товари) і знижки майстрів з чеків Kresco
+    if (krescoMtdFrom) {
+      if (!altegioMtdEnd) {
+        for (const row of rowsByMasterId.values()) {
+          row.turnoverMonthToDateUAH = 0;
+          row.discountMonthToDateUAH = 0;
+        }
+      }
+      const { computeKrescoMastersTotals } = await import('@/lib/reports/masters-kresco');
+      const kresco = await computeKrescoMastersTotals(krescoMtdFrom, monthToDateCutoffDay);
+      for (const m of masters) {
+        const t = kresco.get(m.id);
+        if (!t) continue;
+        const row = ensureRow(m.id, m.name, m.role);
+        row.turnoverMonthToDateUAH = Math.round(((row.turnoverMonthToDateUAH || 0) + t.servicesUah + t.goodsUah) * 100) / 100;
+        row.discountMonthToDateUAH = Math.round(((row.discountMonthToDateUAH || 0) + t.discountUah) * 100) / 100;
+      }
+      console.log('[direct/masters-stats] МТД з Kresco (після перемикання)', {
+        month,
+        altegioUntil: altegioMtdEnd || null,
+        krescoFrom: krescoMtdFrom,
+        krescoTo: monthToDateCutoffDay,
+        masters: kresco.size,
+      });
     }
 
     const turnoverMonthToDateSumUAH = [...rowsByMasterId.values()].reduce(
