@@ -750,6 +750,11 @@ async function findExistingLocalTransaction(params: {
   comment?: string | null;
   /** Лише точний знак суми (для переміщення: не плутати старий мінус із новим плюсом). */
   strictAmountSign?: boolean;
+  /**
+   * Не брати операцію, вже прив'язану до автоматичної витрати іншого банківського платежу.
+   * Два однакові зарахування еквайрингу поспіль (та сама сума й текст) — це дві комісії, а не одна.
+   */
+  freeForBankStatementItemId?: string;
 }): Promise<CreatedAltegioFinanceTransaction | null> {
   const where: any = {
     accountId: params.accountId,
@@ -772,6 +777,11 @@ async function findExistingLocalTransaction(params: {
   }
   if (textOr.length > 0) {
     where.AND = [{ OR: textOr }];
+  }
+  if (params.freeForBankStatementItemId) {
+    where.automaticAltegioExpenses = {
+      none: { bankStatementItemId: { not: params.freeForBankStatementItemId } },
+    };
   }
 
   return (prisma as any).altegioFinanceTransaction.findFirst({
@@ -1789,6 +1799,8 @@ export async function createIncomingAcquiringExpense(params: {
     direction: "out",
     purposeTitle,
     comment,
+    // Операція комісії іншого зарахування (та сама сума ±2 дні) — не наша: створюємо нову
+    freeForBankStatementItemId: params.bankStatementItemId,
   });
 
   if (existing) {
@@ -1910,6 +1922,7 @@ export async function createAutomaticTerminalExpense(params: {
     direction: "out",
     purposeTitle,
     comment,
+    freeForBankStatementItemId: params.bankStatementItemId,
   });
 
   if (existing) {
