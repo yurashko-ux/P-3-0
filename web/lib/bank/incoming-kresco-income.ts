@@ -48,6 +48,8 @@ export type KrescoIncomeRow = {
   altegioDocumentId: number | null;
   /** Клієнт Altegio — для зведення завдатків. */
   altegioClientId: number | null;
+  /** Картка Direct клієнта — для клієнтів без номера в Altegio (створених у Kresco). */
+  directClientId: string | null;
   /** Ім'я платника у порядку «Ім'я Прізвище», як в Altegio. */
   payerNameFirstLast: string;
 };
@@ -105,6 +107,7 @@ export async function loadKrescoIncomeRows(params: {
               select: {
                 clientName: true,
                 altegioClientId: true,
+                directClientId: true,
                 directClient: { select: { firstName: true, lastName: true } },
               },
             },
@@ -142,6 +145,7 @@ export async function loadKrescoIncomeRows(params: {
         account: {
           select: {
             altegioClientId: true,
+            directClientId: true,
             directClient: { select: { firstName: true, lastName: true } },
           },
         },
@@ -169,6 +173,7 @@ export async function loadKrescoIncomeRows(params: {
       note: null,
       altegioDocumentId: null,
       altegioClientId: client?.altegioClientId ?? null,
+      directClientId: client?.directClientId ?? null,
       payerNameFirstLast:
         personName([client?.directClient?.firstName, client?.directClient?.lastName])
         || client?.clientName?.trim()
@@ -190,6 +195,7 @@ export async function loadKrescoIncomeRows(params: {
       note: d.comment,
       altegioDocumentId: null,
       altegioClientId: null,
+      directClientId: null,
       payerNameFirstLast: d.purposeTitle?.trim() || "Прихід",
     });
   }
@@ -213,6 +219,7 @@ export async function loadKrescoIncomeRows(params: {
       note: t.comment,
       altegioDocumentId: t.altegioDocumentId ?? null,
       altegioClientId: t.account.altegioClientId ?? null,
+      directClientId: t.account.directClientId ?? null,
       payerNameFirstLast:
         personName([t.account.directClient?.firstName, t.account.directClient?.lastName])
         || "— без клієнта —",
@@ -253,12 +260,18 @@ function krescoPaymentPurpose(kind: KrescoIncomeKind): string {
 export async function loadKrescoIncomeAsAltegioRows(params: {
   dateFrom: string;
   dateTo: string;
-}): Promise<{ rows: NormalizedAltegioIncomeRow[]; clientIdByReconcileId: Map<number, number> }> {
+}): Promise<{
+  rows: NormalizedAltegioIncomeRow[];
+  clientIdByReconcileId: Map<number, number>;
+  directClientIdByReconcileId: Map<number, string>;
+}> {
   const kresco = await loadKrescoIncomeRows({ ...params, includeCash: true });
   const clientIdByReconcileId = new Map<number, number>();
+  const directClientIdByReconcileId = new Map<number, string>();
   const rows: NormalizedAltegioIncomeRow[] = kresco.map((row) => {
     const altegioId = krescoIncomeReconcileId(row);
     if (row.altegioClientId && row.altegioClientId > 0) clientIdByReconcileId.set(altegioId, row.altegioClientId);
+    if (row.directClientId) directClientIdByReconcileId.set(altegioId, row.directClientId);
     return {
       altegioId,
       // Ручний прихід — без документа (як ручний дохід Altegio); продаж і поповнення — з документом.
@@ -281,7 +294,7 @@ export async function loadKrescoIncomeAsAltegioRows(params: {
     rows: rows.length,
     unmirrored: rows.filter((r) => r.altegioId < 0).length,
   });
-  return { rows, clientIdByReconcileId };
+  return { rows, clientIdByReconcileId, directClientIdByReconcileId };
 }
 
 // ---------- Порівняння ----------
