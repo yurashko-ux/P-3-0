@@ -42,6 +42,26 @@ export function isPaidFromDeposit(
   return altegioRecordId == null || !paidRecordIds.has(altegioRecordId);
 }
 
+/**
+ * Частка чека, оплачена не завдатком (0..1). Лише для чеків Kresco: в імпортованому чеку спосіб оплати невідомий.
+ * Послуги й товари зменшуємо пропорційно.
+ */
+export function nonDepositShare(checkout: {
+  source: string;
+  totalServices: unknown;
+  totalGoods: unknown;
+  payments: Array<{ paymentKind: string; amount?: unknown }>;
+}): number {
+  if (checkout.source !== "kresco") return 1;
+  const total = (Number(checkout.totalServices) || 0) + (Number(checkout.totalGoods) || 0);
+  if (total <= 0) return 1;
+  const fromDeposit = checkout.payments
+    .filter((p) => p.paymentKind === "deposit")
+    .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+  if (fromDeposit <= 0) return 1;
+  return Math.max(0, Math.min(1, (total - fromDeposit) / total));
+}
+
 /** Виручка визнається в день надходження грошей: завдаток — при поповненні, а не при списанні. */
 export async function fetchKrescoFinanceSummary(from: string, to: string): Promise<FinanceSummary> {
   const [checkouts, incomeRows, krescoTopUps] = await Promise.all([
@@ -52,7 +72,7 @@ export async function fetchKrescoFinanceSummary(from: string, to: string): Promi
         totalServices: true,
         totalGoods: true,
         source: true,
-        payments: { select: { paymentKind: true } },
+        payments: { select: { paymentKind: true, amount: true } },
         appointment: { select: { altegioRecordId: true, altegioVisitId: true } },
       },
     }),
@@ -102,8 +122,10 @@ export async function fetchKrescoFinanceSummary(from: string, to: string): Promi
   let received = 0;
   for (const c of checkouts) {
     if (isPaidFromDeposit(c, paidRecordIds, paidVisitIds)) continue;
-    const dayServices = Number(c.totalServices) || 0;
-    const dayGoods = Number(c.totalGoods) || 0;
+    // Змішана оплата чека Kresco: частина, оплачена завдатком, уже у виручці дня поповнення — її не рахуємо вдруге.
+    const share = nonDepositShare(c);
+    const dayServices = (Number(c.totalServices) || 0) * share;
+    const dayGoods = (Number(c.totalGoods) || 0) * share;
     services += dayServices;
     goods += dayGoods;
     received += 1;
