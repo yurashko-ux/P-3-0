@@ -86,6 +86,17 @@ export const redis = {
     return callSingle<number>(['EXPIRE', key, String(seconds)]);
   },
 
+  // Лічильники для лімітів токенів доступу
+  async incrby(key: string, by: number) {
+    return callSingle<number>(['INCRBY', key, String(by)]);
+  },
+  async sadd(key: string, ...members: string[]) {
+    return callSingle<number>(['SADD', key, ...members]);
+  },
+  async scard(key: string) {
+    return callSingle<number>(['SCARD', key]);
+  },
+
   // health-check
   async ping() {
     return callSingle<string>(['PING']);

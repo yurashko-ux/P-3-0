@@ -5,6 +5,7 @@ import { createHmac, timingSafeEqual } from "crypto";
 import * as bcrypt from "bcryptjs";
 import { prisma } from "./prisma";
 import { readStartSection, startSectionPath } from "./start-section";
+import { readMcpAccess, type McpAccess } from "./mcp/roles";
 
 const ADMIN_PASS = process.env.ADMIN_PASS || "";
 const CRON_SECRET = process.env.CRON_SECRET || "";
@@ -155,7 +156,7 @@ export function verifyUserToken(token: string): string | null {
 /** Повертає auth-контекст: супер-адмін або користувач з permissions */
 export type AuthContext =
   | { type: "superadmin"; userId: null; permissions: Permissions; startPath?: string }
-  | { type: "user"; userId: string; userName: string; login: string; permissions: Permissions; startPath?: string };
+  | { type: "user"; userId: string; userName: string; login: string; permissions: Permissions; startPath?: string; mcpAccess: McpAccess };
 
 export async function getAuthContext(req: Request): Promise<AuthContext | null> {
   const adminToken = getAdminTokenFromRequest(req);
@@ -212,6 +213,7 @@ export async function getAuthContext(req: Request): Promise<AuthContext | null> 
     login: user.login,
     permissions,
     startPath: startSectionPath(readStartSection(user.function?.permissions)),
+    mcpAccess: readMcpAccess(user.function?.permissions),
   };
 }
 

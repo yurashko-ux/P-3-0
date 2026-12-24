@@ -1098,6 +1098,7 @@ model AppUser {
   auditLogs           DirectClientAuditLog[]
   teamMember          TeamMember?            @relation("TeamMemberLogin")
   hiddenTeamMembers   TeamMember[]           @relation("TeamMemberHiddenBy")
+  mcpKeys             McpApiKey[]            @relation("McpKeyHolderUser")
 
   @@index([login])
   @@index([telegramUserId])
@@ -1231,6 +1232,7 @@ model TeamMember {
   appointmentRoles          SalonAppointmentParticipant[] @relation("ParticipantTeamMember")
   financeOperationLines     FinanceOperationLine[]        @relation("OperationLineTeamMember")
   payEntries                TeamPayEntry[]
+  mcpKeys                   McpApiKey[]                   @relation("McpKeyHolderMember")
 
   @@index([salonRole])
   @@index([isActive])
@@ -2499,4 +2501,67 @@ model AppSetting {
   createdAt     DateTime @default(now())
 
   @@map("app_settings")
+}
+
+/// Токен доступу асистента (MCP / API): одна людина + одна роль. Сам токен не зберігаємо — лише HMAC-SHA256.
+/// Не більше одного невідкликаного токена на людину в ролі: часткові унікальні індекси в міграції mcp_api_keys.
+model McpApiKey {
+  id            String    @id @default(uuid())
+  /// Назва для людини: «Claude адміністратора», «Агент власниці»
+  label         String
+  /// owner | staff | salon_owner | master
+  role          String
+  /// owner / staff / salon_owner — користувач із «Доступів»
+  userId        String?
+  /// master — картка з «Команди»
+  teamMemberId  String?
+  /// Імʼя власника токена на момент видачі (лишається після видалення людини)
+  holderName    String
+  /// Перші символи токена — щоб упізнати його у списку
+  keyPrefix     String
+  keyHash       String    @unique
+  expiresAt     DateTime
+  lastUsedAt    DateTime?
+  createdByName String
+  /// Автоблокування за перевищення добового ліміту карток клієнток; знімається вручну
+  blockedAt     DateTime?
+  blockedReason String?
+  revokedAt     DateTime?
+  revokedByName String?
+  revokedReason String?
+  createdAt     DateTime  @default(now())
+
+  user       AppUser?    @relation("McpKeyHolderUser", fields: [userId], references: [id], onDelete: SetNull)
+  teamMember TeamMember? @relation("McpKeyHolderMember", fields: [teamMemberId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([teamMemberId])
+  @@index([createdAt])
+  @@map("mcp_api_keys")
+}
+
+/// Журнал дій асистентів: кожен виклик (і невдалий) та дії керівника з токенами. Без телефонів і текстів.
+/// Без звʼязків FK: запис має пережити видалення людини чи клієнтки.
+model McpAuditLog {
+  id         String   @id @default(uuid())
+  keyId      String?
+  userId     String?
+  memberId   String?
+  actorName  String?
+  role       String?
+  tool       String
+  args       String?
+  clientIds  String[] @default([])
+  taskIds    String[] @default([])
+  rowCount   Int?
+  /// ok | denied | error
+  result     String
+  error      String?
+  ip         String?
+  durationMs Int?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([keyId, createdAt])
+  @@map("mcp_audit_logs")
 }

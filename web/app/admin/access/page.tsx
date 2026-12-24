@@ -88,9 +88,14 @@ export default function AccessPage() {
       <div className="max-w-7xl mx-auto">
         <div className="flex items-center justify-between mb-6">
           <h1 className="text-2xl font-bold">Доступи</h1>
-          <Link href="/admin" className="text-sm text-blue-600 hover:underline">
-            ← На головну
-          </Link>
+          <div className="flex items-center gap-4">
+            <Link href="/admin/access/tokens" className="text-sm text-blue-600 hover:underline">
+              Токени асистентів
+            </Link>
+            <Link href="/admin" className="text-sm text-blue-600 hover:underline">
+              ← На головну
+            </Link>
+          </div>
         </div>
 
         {error && (

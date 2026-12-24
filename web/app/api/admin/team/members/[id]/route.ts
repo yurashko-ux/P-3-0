@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { teamActor } from "@/lib/team/actor";
 import { requireTeamSection } from "@/lib/team/require-team-auth";
 import { deleteTeamMember, updateTeamMember } from "@/lib/team/store";
 
@@ -23,7 +24,7 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   const auth = await requireTeamSection(req, "edit");
   if (auth instanceof NextResponse) return auth;
   try {
-    await deleteTeamMember(params.id);
+    await deleteTeamMember(params.id, teamActor(auth));
     return NextResponse.json({ ok: true });
   } catch (err) {
     console.error("[api/admin/team/members/:id] DELETE error:", err);

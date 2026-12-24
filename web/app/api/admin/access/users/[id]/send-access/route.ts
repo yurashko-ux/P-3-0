@@ -15,6 +15,7 @@ import { sendMessage } from "@/lib/telegram/api";
 import { TELEGRAM_ENV, assertReportsBotToken } from "@/lib/telegram/env";
 import { kvWrite } from "@/lib/kv";
 import { requireAccessSection } from "../../../require-access";
+import { MCP_MANAGER_ONLY, functionMcpAccess, isMcpManager } from "@/lib/mcp/manager";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -121,6 +122,10 @@ export async function POST(req: Request, { params }: Params) {
   const existing = await prisma.appUser.findUnique({ where: { id } });
   if (!existing) {
     return NextResponse.json({ error: "Користувача не знайдено" }, { status: 404 });
+  }
+  // Цей маршрут змінює пароль: пароль керівника токенів — лише керівник
+  if ((await functionMcpAccess(existing.functionId)) === "owner" && !(await isMcpManager(req))) {
+    return NextResponse.json({ error: MCP_MANAGER_ONLY }, { status: 403 });
   }
 
   const telegramUsername =

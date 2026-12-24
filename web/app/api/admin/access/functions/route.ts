@@ -6,6 +6,8 @@ import { prisma } from "@/lib/prisma";
 import { requireAccessSection } from "../require-access";
 import { DEFAULT_PERMISSIONS } from "@/lib/permissions-default";
 import { parseStartSection } from "@/lib/start-section";
+import { parseMcpAccess } from "@/lib/mcp/roles";
+import { MCP_MANAGER_ONLY, isMcpManager } from "@/lib/mcp/manager";
 
 export async function GET(req: Request) {
   try {
@@ -52,12 +54,18 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Назва посади обовʼязкова" }, { status: 400 });
   }
 
+  const mcpAccess = parseMcpAccess(body.permissions?.mcpAccess);
+  if (mcpAccess !== "none" && !(await isMcpManager(req))) {
+    return NextResponse.json({ error: MCP_MANAGER_ONLY }, { status: 403 });
+  }
+
   const permissions =
     body.permissions && typeof body.permissions === "object"
       ? {
           ...DEFAULT_PERMISSIONS,
           ...body.permissions,
           startSection: parseStartSection(body.permissions.startSection),
+          mcpAccess,
         }
       : { ...DEFAULT_PERMISSIONS, startSection: "direct" };
 

@@ -8,6 +8,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { PERMISSION_CATEGORIES, mergeFunctionPermissions, isPermissionChecked } from "@/lib/permissions-default";
 import type { PermissionKey } from "@/lib/auth-rbac";
+import { MCP_ACCESS_OPTIONS, parseMcpAccess, type McpAccess } from "@/lib/mcp/roles";
 import { START_SECTIONS, parseStartSection, type StartSectionId } from "@/lib/start-section";
 
 export default function EditFunctionPage() {
@@ -16,6 +17,7 @@ export default function EditFunctionPage() {
   const id = String(params?.id ?? "");
   const [name, setName] = useState("");
   const [startSection, setStartSection] = useState<StartSectionId>("direct");
+  const [mcpAccess, setMcpAccess] = useState<McpAccess>("none");
   const [permissions, setPermissions] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -31,6 +33,7 @@ export default function EditFunctionPage() {
       .then((data) => {
         setName(data.name ?? "");
         setStartSection(parseStartSection(data.permissions?.startSection));
+        setMcpAccess(parseMcpAccess(data.permissions?.mcpAccess));
         setPermissions(mergeFunctionPermissions(data.permissions));
       })
       .catch((e) => setError(String(e)))
@@ -57,6 +60,7 @@ export default function EditFunctionPage() {
           permissions: {
             ...mergeFunctionPermissions(permissions),
             startSection,
+            mcpAccess,
           },
         }),
       });
@@ -124,6 +128,28 @@ export default function EditFunctionPage() {
               ))}
             </select>
             <p className="mt-1 text-xs text-gray-500">Ця сторінка відкривається після входу. Direct у списку галочок немає — його вмикають тут.</p>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1" htmlFor="mcp-access">
+              Роль асистента (Claude)
+            </label>
+            <select
+              id="mcp-access"
+              className="select select-bordered w-full max-w-xs"
+              value={mcpAccess}
+              onChange={(e) => setMcpAccess(parseMcpAccess(e.target.value))}
+            >
+              {MCP_ACCESS_OPTIONS.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-xs text-gray-500">
+              Людям із цією посадою можна видати токен у «Доступи» → «Токени асистентів». Зміна ролі одразу зупиняє
+              токени, видані на попередню роль. Майстрам посада не потрібна: їхня роль береться з «Команди».
+            </p>
           </div>
 
           <div>

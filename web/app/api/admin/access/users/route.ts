@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/auth-rbac";
 import { normalizeTelegramUsername } from "@/lib/access/normalize-telegram-username";
 import { requireAccessSection } from "../require-access";
+import { MCP_MANAGER_ONLY, functionMcpAccess, isMcpManager } from "@/lib/mcp/manager";
 
 export async function GET(req: Request) {
   try {
@@ -71,6 +72,10 @@ export async function POST(req: Request) {
 
   if (password.length < 4) {
     return NextResponse.json({ error: "Пароль має бути щонайменше 4 символи" }, { status: 400 });
+  }
+
+  if ((await functionMcpAccess(functionId)) !== "none" && !(await isMcpManager(req))) {
+    return NextResponse.json({ error: MCP_MANAGER_ONLY }, { status: 403 });
   }
 
   const existing = await prisma.appUser.findUnique({ where: { login } });

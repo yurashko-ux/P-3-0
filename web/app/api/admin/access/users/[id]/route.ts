@@ -6,6 +6,9 @@ import { prisma } from "@/lib/prisma";
 import { hashPassword } from "@/lib/auth-rbac";
 import { normalizeTelegramUsername } from "@/lib/access/normalize-telegram-username";
 import { requireAccessSection } from "../../require-access";
+import { teamActor } from "@/lib/team/actor";
+import { revokeMcpKeysOfHolder } from "@/lib/mcp/keys";
+import { MCP_MANAGER_ONLY, functionMcpAccess, isMcpManager } from "@/lib/mcp/manager";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -63,10 +66,26 @@ export async function PATCH(req: Request, { params }: Params) {
     data.passwordHash = await hashPassword(password);
   }
 
-  const user = await prisma.appUser.update({
-    where: { id },
-    data,
-    include: { function: { select: { id: true, name: true } } },
+  // Роль асистента і пароль керівника токенів змінює лише керівник, інакше розділ «Доступи» давав би право видавати токени
+  const givesMcpRole =
+    data.functionId !== undefined &&
+    data.functionId !== existing.functionId &&
+    (await functionMcpAccess(data.functionId)) !== "none";
+  const resetsManagerPassword =
+    data.passwordHash !== undefined && (await functionMcpAccess(existing.functionId)) === "owner";
+  if ((givesMcpRole || resetsManagerPassword) && !(await isMcpManager(req))) {
+    return NextResponse.json({ error: MCP_MANAGER_ONLY }, { status: 403 });
+  }
+
+  const user = await prisma.$transaction(async (tx) => {
+    if (existing.isActive && data.isActive === false) {
+      await revokeMcpKeysOfHolder({ userId: id }, teamActor(authOrErr).name, "Користувача вимкнено", tx);
+    }
+    return tx.appUser.update({
+      where: { id },
+      data,
+      include: { function: { select: { id: true, name: true } } },
+    });
   });
 
   return NextResponse.json({
@@ -100,6 +119,9 @@ export async function DELETE(req: Request, { params }: Params) {
     return NextResponse.json({ error: "Користувача не знайдено" }, { status: 404 });
   }
 
-  await prisma.appUser.delete({ where: { id } });
+  await prisma.$transaction(async (tx) => {
+    await revokeMcpKeysOfHolder({ userId: id }, teamActor(authOrErr).name, "Користувача видалено", tx);
+    await tx.appUser.delete({ where: { id } });
+  });
   return NextResponse.json({ ok: true });
 }

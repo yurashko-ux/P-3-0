@@ -1,5 +1,6 @@
 // Команда: довідник людей і схем нарахування ЗП.
 
+import { revokeMcpKeysOfHolder } from "@/lib/mcp/keys";
 import { prisma } from "@/lib/prisma";
 import { listJournalStaffFromAltegio } from "@/lib/journal/staff";
 import { normalizeInstagram } from "@/lib/normalize";
@@ -110,14 +111,24 @@ export async function hideTeamMember(id: string, actor: { userId: string | null;
     const row = await prisma.teamMember.findUniqueOrThrow({ where: { id }, include: memberInclude });
     return serializeMember(row);
   }
-  const updated = await prisma.teamMember.update({
-    where: { id },
-    data: {
-      hiddenAt: new Date(),
-      hiddenByUserId: actor.userId,
-      hiddenByName: actor.name.slice(0, 200),
-    },
-    include: memberInclude,
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.teamMember.update({
+      where: { id },
+      data: {
+        hiddenAt: new Date(),
+        hiddenByUserId: actor.userId,
+        hiddenByName: actor.name.slice(0, 200),
+      },
+      include: memberInclude,
+    });
+    // Людина звільнилась — її асистент втрачає доступ разом із карткою
+    await revokeMcpKeysOfHolder(
+      { teamMemberId: id, userId: row.appUserId },
+      actor.name,
+      "Картку приховано в «Команді»",
+      tx,
+    );
+    return row;
   });
   console.log(
     `[team] Приховано ${id} «${updated.name}» ким=${actor.name} userId=${actor.userId || "—"}`,
@@ -245,8 +256,12 @@ export async function updateTeamMember(id: string, input: TeamMemberInput) {
   return serializeMember(updated);
 }
 
-export async function deleteTeamMember(id: string) {
-  await prisma.teamMember.delete({ where: { id } });
+export async function deleteTeamMember(id: string, actor: { name: string }) {
+  await prisma.$transaction(async (tx) => {
+    const row = await tx.teamMember.findUnique({ where: { id }, select: { appUserId: true } });
+    await revokeMcpKeysOfHolder({ teamMemberId: id, userId: row?.appUserId }, actor.name, "Картку видалено з «Команди»", tx);
+    await tx.teamMember.delete({ where: { id } });
+  });
   console.log(`[team] Видалено людину ${id}`);
 }
 
