@@ -156,8 +156,8 @@ async function splitDiscountPeriodBySwitch(
 }
 
 /**
- * Знижки з чеків Kresco: по рядку послуги базова ціна × кількість − сума рядка.
- * Товари без знижки: у рядку товару немає базової ціни, лише ціна продажу.
+ * Знижки з чеків Kresco: по рядку послуги базова ціна × кількість − сума рядка;
+ * по товару (базова ціна з картки − ціна продажу) × кількість, якщо базову ціну записано (чеки Kresco).
  */
 export async function fetchKrescoDiscountDetails(start: string, end: string): Promise<DiscountVisitDetail[]> {
   const { prisma } = await import("@/lib/prisma");
@@ -165,6 +165,7 @@ export async function fetchKrescoDiscountDetails(start: string, end: string): Pr
     where: { kyivDay: { gte: start, lte: end }, status: { not: "void" }, appointment: { status: { not: "deleted" } } },
     select: {
       kyivDay: true,
+      goodLines: { select: { title: true, quantity: true, salePrice: true, basePrice: true } },
       appointment: {
         select: {
           altegioRecordId: true,
@@ -196,6 +197,25 @@ export async function fetchKrescoDiscountDetails(start: string, end: string): Pr
         staffId: a.altegioStaffId,
         staffName: a.staffName || "",
         serviceTitle: line.title,
+        discount,
+      });
+    }
+    for (const good of c.goodLines) {
+      if (good.basePrice == null) continue;
+      const discount =
+        Math.round(((Number(good.basePrice) || 0) - (Number(good.salePrice) || 0)) * (Number(good.quantity) || 0) * 100) / 100;
+      if (discount < 0.01) continue;
+      const [first, ...rest] = (a.clientName || "").trim().split(/\s+/);
+      rows.push({
+        clientId: null,
+        clientName: first || "Клієнт",
+        clientLastName: rest.join(" "),
+        visitDate: c.kyivDay,
+        recordId: a.altegioRecordId,
+        visitId: a.altegioVisitId,
+        staffId: a.altegioStaffId,
+        staffName: a.staffName || "",
+        serviceTitle: `Товар: ${good.title}`,
         discount,
       });
     }

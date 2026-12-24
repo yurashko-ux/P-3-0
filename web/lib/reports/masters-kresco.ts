@@ -26,7 +26,7 @@ export async function computeKrescoMastersTotals(from: string, to: string): Prom
         appointment: { status: { not: "deleted" } },
       },
       select: {
-        goodLines: { select: { productId: true, salePrice: true, quantity: true } },
+        goodLines: { select: { productId: true, salePrice: true, quantity: true, basePrice: true } },
         appointment: {
           select: {
             lines: {
@@ -93,9 +93,15 @@ export async function computeKrescoMastersTotals(from: string, to: string): Prom
     }
     for (const good of checkout.goodLines) {
       const amount = money((Number(good.salePrice) || 0) * (Number(good.quantity) || 0));
+      // Знижка на товар — лише коли записано базову ціну (чеки Kresco)
+      const discount =
+        good.basePrice == null
+          ? 0
+          : Math.max(0, money(((Number(good.basePrice) || 0) - (Number(good.salePrice) || 0)) * (Number(good.quantity) || 0)));
       const listed = goodStaffByProduct.get(good.productId);
       credit(listed && listed.length > 0 ? listed : participantKeys, (row) => {
         row.goodsUah = money(row.goodsUah + amount);
+        row.discountUah = money(row.discountUah + discount);
       });
     }
   }

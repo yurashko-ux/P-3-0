@@ -468,6 +468,8 @@ type NormalizedGood = {
   title: string;
   quantity: number;
   salePrice: number;
+  /** Ціна з картки товару на момент продажу (до ручної знижки). */
+  basePrice: number | null;
   altegioGoodId: number;
   altegioStorageId: number;
   costPerUnit: number | null;
@@ -514,6 +516,7 @@ async function normalizeGoods(raw: CheckoutGoodLineInput[] | undefined): Promise
       title: row.title || product.title,
       quantity: row.quantity,
       salePrice: row.salePrice,
+      basePrice: Number(product.salePrice) > 0 ? Number(product.salePrice) : null,
       altegioGoodId: Number(product.altegioGoodId) || 0,
       altegioStorageId,
       costPerUnit: product.costPerUnit > 0 ? product.costPerUnit : null,
@@ -536,6 +539,8 @@ async function replaceCheckoutGoodLines(checkoutId: string, goods: NormalizedGoo
       title: g.title,
       quantity: g.quantity,
       salePrice: g.salePrice,
+      // Ціна з картки товару на момент продажу: різниця з ціною продажу — знижка на товар
+      basePrice: g.basePrice,
       ...lineCostAtSale(g.product, usdRate),
       altegioGoodId: g.altegioGoodId > 0 ? g.altegioGoodId : null,
     })),
