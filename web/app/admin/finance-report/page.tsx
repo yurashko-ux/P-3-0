@@ -15,7 +15,7 @@ import {
 } from "@/lib/altegio/deposit-attribution";
 import { getEncashmentDeposits, isVisitMonthMode, type EncashmentDepositLine } from "@/lib/finance/encashment-deposits";
 import { revenueWeightedUsdWorkingRate } from "@/lib/fx/monthly-rate";
-import { fetchHairReceiptsUah } from "@/lib/altegio/inventory";
+import { fetchHairReceiptsForReport } from "@/lib/finance/hair-receipts";
 import { getLeadsMonthStats, type LeadsMonthStats } from "@/lib/finance/leads-month-stats";
 import { withFinanceReportArchive } from "@/lib/finance/report-archive";
 import {
@@ -755,7 +755,7 @@ async function getSummaryForMonth(
       withFinanceReportArchive(year, month, "deposits", () => getDepositsAttributedToMonth({ year, month })),
       getLeadsMonthStats(year, month),
       withFinanceReportArchive(year, month, "hairReceipts", () =>
-        fetchHairReceiptsUah({ date_from: from, date_to: to }),
+        fetchHairReceiptsForReport({ date_from: from, date_to: to }),
       ).catch((err) => {
         console.warn("[finance-report] Не пораховано прийомку волосся:", err);
         return null;
