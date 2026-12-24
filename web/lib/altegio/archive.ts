@@ -2,7 +2,7 @@
 // Не створює лідів Direct і не пише в FinanceOperation.
 
 import { AltegioHttpError, altegioFetch } from "@/lib/altegio/client";
-import { syncAltegioFinanceTransactions } from "@/lib/altegio/finance-transactions-sync";
+import { fetchFinanceTransactionsPage, syncAltegioFinanceTransactions } from "@/lib/altegio/finance-transactions-sync";
 import { getAllRecordsForLocation } from "@/lib/altegio/records";
 import { resolveJournalCompanyId } from "@/lib/journal/company-id";
 import { syncAppointmentsRangeFromAltegio } from "@/lib/journal";
@@ -693,32 +693,29 @@ export async function reconcileArchiveMonths(
       select: { amountKopiykas: true, direction: true },
     });
     const dbAmount = financeRows.reduce((sum, row) => sum + Number(row.amountKopiykas) / 100, 0);
-    const financeRaw = await altegioFetch<unknown>(`/company/${companyId}/finance_transactions/search`, {
-      method: "POST",
-      body: JSON.stringify({
-        start_date: month.start,
-        end_date: month.end,
-        deleted: false,
-        count: 1,
-        page: 1,
-      }),
-    }).catch(() => null);
+    const api = await countAltegioFinanceForRange(companyId, month.start, month.end).catch((err) => {
+      console.warn(`[altegio/archive] Фінансові операції ${month.key} не пораховано:`, err instanceof Error ? err.message : err);
+      return null;
+    });
+    const financeNote = api
+      ? `Altegio сума ${api.amount}${Math.abs(api.amount - dbAmount) >= 1 ? ` ≠ архів ${Math.round(dbAmount * 100) / 100}` : ""}`
+      : "Altegio не відповів";
     await prisma.altegioArchiveMonthCheck.upsert({
       where: { companyId_kyivMonth_kind: { companyId, kyivMonth: month.key, kind: "finance" } },
       create: {
         companyId,
         kyivMonth: month.key,
         kind: "finance",
-        apiCount: financeRaw ? metaTotal(financeRaw) ?? 0 : 0,
+        apiCount: api?.count ?? 0,
         dbCount: financeRows.length,
         dbAmount: Math.round(dbAmount * 100) / 100,
-        note: financeRaw && metaTotal(financeRaw) == null ? "API без total_count, сума з архіву" : null,
+        note: financeNote,
       },
       update: {
-        apiCount: financeRaw ? metaTotal(financeRaw) ?? 0 : 0,
+        apiCount: api?.count ?? 0,
         dbCount: financeRows.length,
         dbAmount: Math.round(dbAmount * 100) / 100,
-        note: financeRaw && metaTotal(financeRaw) == null ? "API без total_count, сума з архіву" : null,
+        note: financeNote,
         checkedAt: new Date(),
       },
     });
@@ -733,6 +730,27 @@ export async function reconcileArchiveMonths(
   await saveCursor(companyId, "reconcile", finished ? "done" : lastKey, finished ? "success" : "running", `перевірок ${checks}`);
   console.log(`[altegio/archive] Звірка місяців: ${checks} рядків`);
   return checks;
+}
+
+/**
+ * Кількість і сума фінансових операцій Altegio за період — тим самим запитом, що щоденна синхронізація
+ * (Altegio не віддає total_count, тож гортаємо сторінки й рахуємо самі).
+ */
+export async function countAltegioFinanceForRange(
+  companyId: string,
+  from: string,
+  to: string,
+): Promise<{ count: number; amount: number }> {
+  const pageSize = 1000;
+  let count = 0;
+  let amount = 0;
+  for (let page = 1; page <= 100; page += 1) {
+    const { rows } = await fetchFinanceTransactionsPage({ companyId, dateFrom: from, dateTo: to, page, count: pageSize });
+    count += rows.length;
+    for (const row of rows) amount += Number((row as { amount?: unknown }).amount) || 0;
+    if (rows.length < pageSize) break;
+  }
+  return { count, amount: Math.round(amount * 100) / 100 };
 }
 
 function sleep(ms: number) {

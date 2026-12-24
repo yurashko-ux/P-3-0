@@ -213,7 +213,7 @@ function detectDirection(raw: RawAltegioFinanceTransaction, amountKopiykas: bigi
   return "unknown";
 }
 
-async function fetchFinanceTransactionsPage(params: {
+export async function fetchFinanceTransactionsPage(params: {
   companyId: string;
   dateFrom: string;
   dateTo: string;
