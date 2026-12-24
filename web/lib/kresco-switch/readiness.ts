@@ -188,6 +188,47 @@ async function checkServicesPrice(): Promise<ReadinessCheck> {
   };
 }
 
+/**
+ * Після перемикання: оборот дня Kresco (чеки) = Altegio (аналітика) за дні з перемикання до вчора (до 7 днів).
+ * Розбіжність — запис/чек лишився лише в Kresco або аналітика Altegio рахує інакше.
+ */
+export async function checkReportsAfterSwitch(state: KrescoModeState, maxDays = 7): Promise<ReadinessCheck | null> {
+  if (state.mode === "altegio" || !state.changedAt) return null;
+  const title = "Оборот дня Kresco = Altegio (після перемикання, до 7 днів)";
+  const switchDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv" }).format(new Date(state.changedAt));
+  const today = kyivCalendarTodayYmd();
+  const days: string[] = [];
+  for (let i = 1; i <= maxDays; i++) {
+    const [y, m, d] = today.split("-").map(Number);
+    const day = new Date(Date.UTC(y, m - 1, d - i)).toISOString().slice(0, 10);
+    if (day < switchDay) break;
+    days.push(day);
+  }
+  if (days.length === 0) return { key: "reportsAfterSwitch", title, status: "ok", detail: "Ще немає повних днів після перемикання" };
+  try {
+    const { fetchFinanceSummary } = await import("@/lib/altegio/analytics");
+    const { fetchKrescoFinanceSummary } = await import("@/lib/finance/report-kresco");
+    const diffs: string[] = [];
+    for (const day of days) {
+      const [a, k] = [
+        await fetchFinanceSummary({ date_from: day, date_to: day }),
+        await fetchKrescoFinanceSummary(day, day),
+      ];
+      const diff = Math.round((k.totals.total - a.totals.total) * 100) / 100;
+      if (Math.abs(diff) >= 1) diffs.push(`${day}: Kresco ${k.totals.total}, Altegio ${a.totals.total}`);
+    }
+    return {
+      key: "reportsAfterSwitch",
+      title,
+      status: diffs.length === 0 ? "ok" : "warn",
+      detail: diffs.length === 0 ? `Збігається (${days.length} дн.)` : `Розходиться ${diffs.length} з ${days.length}: ${diffs.join("; ")}`.slice(0, 400),
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message.replace(/\s+/g, " ") : String(err);
+    return { key: "reportsAfterSwitch", title, status: "warn", detail: message.slice(-200) };
+  }
+}
+
 async function checkAltegioCreatedAfterSwitch(state: KrescoModeState): Promise<ReadinessCheck | null> {
   if (state.mode === "altegio" || !state.changedAt) return null;
   const count = await prisma.salonAppointment.count({
@@ -214,6 +255,7 @@ export async function buildReadiness() {
   const schedule = await checkSchedule();
   const servicesPair = await checkServicesAltegioPair();
   const servicesPrice = await checkServicesPrice();
+  const reportsAfterSwitch = await checkReportsAfterSwitch(state);
   const manualChecks: ReadinessCheck[] = MANUAL_ITEMS.map((item) => {
     const mark = manual[item.key];
     return {
@@ -230,7 +272,7 @@ export async function buildReadiness() {
   return {
     state,
     checks,
-    monitor: altegioCreated ? [altegioCreated] : [],
+    monitor: [altegioCreated, reportsAfterSwitch].filter((c): c is ReadinessCheck => Boolean(c)),
     // «warn» — попередження, не блокує
     ready: checks.every((c) => c.status !== "fail"),
   };
