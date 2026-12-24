@@ -1,6 +1,8 @@
 // Графік змін: читаємо з Kresco, запис і в Kresco, і в Altegio. Зміни з Altegio підтягує cron.
+// Після перемикання на Kresco: спершу Kresco, дубль в Altegio не блокує збереження.
 
 import { altegioFetch } from "@/lib/altegio/client";
+import { isKrescoMaster } from "@/lib/kresco-mode";
 import { prisma } from "@/lib/prisma";
 import { readTeamMemberAvatar } from "@/lib/team/avatar";
 import { resolveJournalCompanyId } from "./company-id";
@@ -199,7 +201,7 @@ export async function saveWorkSchedule(input: {
   dates: string[];
   slots?: WorkSlot[];
   off?: boolean;
-}): Promise<void> {
+}): Promise<{ altegioWarning?: string }> {
   const companyId = resolveJournalCompanyId();
   const keys = normalizeStaffKeys(input.staffIds);
   const staffIds = keys.map((key) => parseStaffKey(key).altegioStaffId || 0).filter((id) => id > 0);
@@ -228,7 +230,46 @@ export async function saveWorkSchedule(input: {
         `працівники=${krescoOnlyIds.join(",")} days=${dates.join(",")}`,
     );
   }
-  if (staffIds.length === 0) return;
+  if (staffIds.length === 0) return {};
+  if (await isKrescoMaster()) {
+    // Kresco головний: графік зберігаємо в Kresco завжди, Altegio — дубль (для онлайн-запису, поки він живий)
+    await storeKrescoDays(staffIds, dates, input.slots || [], Boolean(input.off));
+    try {
+      await pushScheduleToAltegio(companyId, staffIds, dates, input.slots || [], Boolean(input.off));
+      return {};
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[journal/schedule] Графік збережено в Kresco, дубль в Altegio не пройшов: ${message}`);
+      return { altegioWarning: `Графік збережено. В Altegio не продубльовано (${message.slice(0, 120)}) — крон дошле протягом години.` };
+    }
+  }
+  await pushScheduleToAltegio(companyId, staffIds, dates, input.slots || [], Boolean(input.off));
+  await storeKrescoDays(staffIds, dates, input.slots || [], Boolean(input.off));
+  return {};
+}
+
+/** Дні майстрів з номером Altegio в Kresco: вихідний — рядок видаляємо, зміна — upsert. */
+async function storeKrescoDays(staffIds: number[], dates: string[], slots: WorkSlot[], off: boolean) {
+  if (off) {
+    await prisma.teamWorkDay.deleteMany({
+      where: { altegioStaffId: { in: staffIds }, kyivDay: { in: dates } },
+    });
+    return;
+  }
+  for (const staffId of staffIds) {
+    for (const day of dates) await upsertDay(staffId, day, slots);
+  }
+}
+
+/** Запис графіка в Altegio (два шляхи API). Кидає помилку, якщо жоден не прийняв. */
+export async function pushScheduleToAltegio(
+  companyId: number,
+  staffIds: number[],
+  dates: string[],
+  slots: WorkSlot[],
+  off: boolean,
+): Promise<void> {
+  const input = { off, slots };
   const body = input.off
     ? {
         schedules_to_delete: staffIds.map((staff_id) => ({ staff_id, dates })),
@@ -249,18 +290,9 @@ export async function saveWorkSchedule(input: {
     try {
       await altegioFetch(path, { method: "PUT", body: JSON.stringify(body) });
       console.log(
-        `[journal/schedule] Збережено графік ${input.off ? "вихідний" : "зміна"} ` +
+        `[journal/schedule] Збережено графік в Altegio ${input.off ? "вихідний" : "зміна"} ` +
           `staff=${staffIds.join(",")} days=${dates.join(",")}`,
       );
-      if (input.off) {
-        await prisma.teamWorkDay.deleteMany({
-          where: { altegioStaffId: { in: staffIds }, kyivDay: { in: dates } },
-        });
-      } else {
-        for (const staffId of staffIds) {
-          for (const day of dates) await upsertDay(staffId, day, input.slots || []);
-        }
-      }
       return;
     } catch (err) {
       lastError = err;

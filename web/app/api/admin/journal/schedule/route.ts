@@ -54,13 +54,13 @@ export async function PUT(req: NextRequest) {
     if (!off && (!/^\d{2}:\d{2}$/.test(from) || !/^\d{2}:\d{2}$/.test(to) || from >= to)) {
       return NextResponse.json({ ok: false, error: "Вкажіть робочий час" }, { status: 400 });
     }
-    await saveWorkSchedule({
+    const saved = await saveWorkSchedule({
       staffIds,
       dates,
       off,
       slots: off ? undefined : slotsForShift(from, to, breakFrom || undefined, breakTo || undefined),
     });
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, ...(saved.altegioWarning ? { warning: saved.altegioWarning } : {}) });
   } catch (err) {
     console.error("[api/admin/journal/schedule] PUT error:", err);
     return NextResponse.json(

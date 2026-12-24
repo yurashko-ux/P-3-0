@@ -168,6 +168,8 @@ export default function JournalSchedulePage() {
       if (!res.ok || !json.ok) throw new Error(json.error || "Не вдалося зберегти");
       setEditOpen(false);
       await load(month);
+      // Після перемикання: збережено в Kresco, але дубль в Altegio не пройшов
+      if (json.warning) setError(String(json.warning));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не вдалося зберегти");
     } finally {
