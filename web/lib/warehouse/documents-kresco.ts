@@ -12,7 +12,7 @@ import {
 } from "@/lib/altegio/warehouse-write";
 import { Prisma } from "@prisma/client";
 import { missingPaymentFields, normalizeSupplierName, parsePaymentPlan, settleIntakePayment } from "@/lib/finance/supplier-debt";
-import { applyPostedWarehouseDocument } from "./stock";
+import { applyPostedWarehouseDocument, reversePostedWarehouseDocument } from "./stock";
 import { requireUsdUahRate } from "./fx";
 import { assignProductBarcode, normalizeBarcode } from "./scan-lookup";
 import { ensureGroupAltegioCategory } from "./catalog";
@@ -1291,7 +1291,9 @@ export async function deleteWarehouseDocument(id: string, deletedBy: string) {
       title: true,
       kyivDay: true,
       altegioTxId: true,
-      lines: { select: { productId: true } },
+      fromStorageId: true,
+      toStorageId: true,
+      lines: { select: { productId: true, quantity: true, costPerUnit: true } },
     },
   });
   if (!doc) throw new Error("Документ не знайдено");
@@ -1302,6 +1304,9 @@ export async function deleteWarehouseDocument(id: string, deletedBy: string) {
     const result = await deleteAltegioStorageDocument(doc.altegioTxId);
     altegio = result.alreadyGone ? "already_gone" : "deleted";
   }
+
+  // Проведений документ уже змінив залишок — повертаємо його (Altegio вже без документа)
+  const reversed = await reversePostedWarehouseDocument(doc);
 
   await prisma.warehouseDocument.delete({ where: { id } });
 
@@ -1323,5 +1328,5 @@ export async function deleteWarehouseDocument(id: string, deletedBy: string) {
     `[warehouse/documents] Видалено документ ${doc.type} «${doc.title || ""}» ${doc.kyivDay} id=${id} altegioTxId=${doc.altegioTxId ?? "—"} altegio=${altegio} (видалив ${deletedBy})`,
   );
   const { lines: _lines, ...rest } = doc;
-  return { ...rest, altegio };
+  return { ...rest, altegio, stockReversed: reversed };
 }

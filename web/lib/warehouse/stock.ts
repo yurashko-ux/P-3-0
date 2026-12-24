@@ -252,6 +252,41 @@ export async function applyPostedWarehouseDocument(documentId: string): Promise<
   }
 }
 
+/**
+ * Відкат проведеного документа Kresco перед його видаленням: залишок міняється у зворотний бік
+ * за кожним рядком (прийом −, списання/продаж +, переміщення назад). Собівартість не чіпаємо.
+ * Інвентаризація сама залишок не міняє (його міняють її дочірні прийом/списання) — пропускаємо.
+ */
+export async function reversePostedWarehouseDocument(doc: {
+  id: string;
+  type: string;
+  status: string;
+  fromStorageId: string | null;
+  toStorageId: string | null;
+  lines: Array<{ productId: string; quantity: number; costPerUnit: number }>;
+}): Promise<number> {
+  if (doc.status !== "posted" || doc.type === "inventory_count" || doc.type === "altegio_sync") return 0;
+  const map = new Map<StockKey, MutableStock>();
+  applyWarehouseDocumentToStockMap(map, doc);
+  let changed = 0;
+  for (const row of map.values()) {
+    const existing = await prisma.warehouseStock.findUnique({
+      where: { productId_storageId: { productId: row.productId, storageId: row.storageId } },
+    });
+    const nextQty = roundQty((existing?.quantity || 0) - row.quantity);
+    await prisma.warehouseStock.upsert({
+      where: { productId_storageId: { productId: row.productId, storageId: row.storageId } },
+      create: { productId: row.productId, storageId: row.storageId, quantity: nextQty, costPerUnit: row.costPerUnit || 0 },
+      update: { quantity: nextQty },
+    });
+    console.log(
+      `[warehouse/stock] Відкат документа ${doc.id} (${doc.type}): товар ${row.productId} склад ${row.storageId} ${existing?.quantity ?? 0} → ${nextQty}`,
+    );
+    changed += 1;
+  }
+  return changed;
+}
+
 export async function getNativeWarehouseBalance(): Promise<NativeWarehouseBalance | null> {
   const [productCount, stockRows] = await Promise.all([
     prisma.warehouseProduct.count(),
