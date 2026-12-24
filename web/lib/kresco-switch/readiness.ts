@@ -154,6 +154,40 @@ async function checkSchedule(): Promise<ReadinessCheck> {
   }
 }
 
+/** Активні послуги лише в Kresco мають «В Altegio як…» — інакше рядок випаде з дубля запису. */
+async function checkServicesAltegioPair(): Promise<ReadinessCheck> {
+  const title = "Усі активні послуги мають пару в Altegio (Каталог послуг → «В Altegio як…»)";
+  const missing = await prisma.salonService.findMany({
+    where: { isActive: true, altegioWriteAsServiceId: null, altegioLinks: { none: {} } },
+    select: { title: true },
+    orderBy: { title: "asc" },
+  });
+  return {
+    key: "servicesPair",
+    title,
+    status: missing.length === 0 ? "ok" : "fail",
+    detail:
+      missing.length === 0
+        ? "Кожна послуга дублюється в Altegio"
+        : `Без пари ${missing.length}: ${missing.map((m) => m.title).join(", ")}`.slice(0, 400),
+  };
+}
+
+/** Попередження (не блокує): активні послуги з нульовою ціною Kresco. */
+async function checkServicesPrice(): Promise<ReadinessCheck> {
+  const zero = await prisma.salonService.findMany({
+    where: { isActive: true, salePrice: { lte: 0 } },
+    select: { title: true },
+    orderBy: { title: "asc" },
+  });
+  return {
+    key: "servicesPrice",
+    title: "Активні послуги мають ціну (не блокує)",
+    status: zero.length === 0 ? "ok" : "warn",
+    detail: zero.length === 0 ? "Усі з ціною" : `Без ціни ${zero.length}: ${zero.map((z) => z.title).join(", ")}`.slice(0, 400),
+  };
+}
+
 async function checkAltegioCreatedAfterSwitch(state: KrescoModeState): Promise<ReadinessCheck | null> {
   if (state.mode === "altegio" || !state.changedAt) return null;
   const count = await prisma.salonAppointment.count({
@@ -176,8 +210,10 @@ export async function buildReadiness() {
     loadManualChecklist(),
     checkAltegioCreatedAfterSwitch(state),
   ]);
-  // Графік — після решти: менше одночасних з'єднань з базою
+  // Графік і послуги — після решти: менше одночасних з'єднань з базою
   const schedule = await checkSchedule();
+  const servicesPair = await checkServicesAltegioPair();
+  const servicesPrice = await checkServicesPrice();
   const manualChecks: ReadinessCheck[] = MANUAL_ITEMS.map((item) => {
     const mark = manual[item.key];
     return {
@@ -190,11 +226,12 @@ export async function buildReadiness() {
       manual: true,
     };
   });
-  const checks = [token, mirrors, deposits, schedule, ...manualChecks];
+  const checks = [token, mirrors, deposits, schedule, servicesPair, servicesPrice, ...manualChecks];
   return {
     state,
     checks,
     monitor: altegioCreated ? [altegioCreated] : [],
-    ready: checks.every((c) => c.status === "ok"),
+    // «warn» — попередження, не блокує
+    ready: checks.every((c) => c.status !== "fail"),
   };
 }
