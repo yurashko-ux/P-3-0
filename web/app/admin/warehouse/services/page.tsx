@@ -39,6 +39,8 @@ type ServiceRow = {
   isActive: boolean;
   source: string;
   altegioLinks?: AltegioLink[];
+  altegioWriteAsServiceId?: number | null;
+  altegioWriteAsTitle?: string | null;
 };
 
 type UnmappedRow = { id: number; title: string; durationSec: number };
@@ -117,6 +119,16 @@ export default function JournalServicesPage() {
   const [durationDrafts, setDurationDrafts] = useState<Record<string, string>>({});
   /** Фільтр за типом — натискання на плитку типу */
   const [kindFilter, setKindFilter] = useState("");
+  // Варіанти «В Altegio як…»: усі послуги Altegio, що вже пов'язані з довідником
+  const altegioOptions = (() => {
+    const map = new Map<number, { altegioServiceId: number; title: string }>();
+    for (const svc of services) {
+      for (const l of svc.altegioLinks || []) {
+        if (!map.has(l.altegioServiceId)) map.set(l.altegioServiceId, { altegioServiceId: l.altegioServiceId, title: l.altegioTitle || String(l.altegioServiceId) });
+      }
+    }
+    return [...map.values()].sort((a, b) => a.title.localeCompare(b.title, "uk"));
+  })();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -311,6 +323,37 @@ export default function JournalServicesPage() {
         prev.map((s) => (s.id === id ? { ...s, isActive: Boolean(json.service?.isActive ?? isActive) } : s)),
       );
       setNotice(isActive ? "Послугу активовано" : "Послугу деактивовано");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Помилка");
+    }
+  };
+
+  // «В Altegio як…»: послуга лише в Kresco дублюється в Altegio під обраною послугою (сума — з рядка Kresco)
+  const setWriteAs = async (id: string, altegioServiceId: number) => {
+    setError(null);
+    setNotice(null);
+    const target = altegioOptions.find((o) => o.altegioServiceId === altegioServiceId);
+    try {
+      const res = await fetch("/api/admin/journal/services", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "writeAs", id, altegioServiceId, altegioTitle: target?.title || "" }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || "Не вдалося зберегти");
+      setServices((prev) =>
+        prev.map((s) =>
+          s.id === id
+            ? {
+                ...s,
+                altegioWriteAsServiceId: json.service?.altegioWriteAsServiceId ?? null,
+                altegioWriteAsTitle: json.service?.altegioWriteAsTitle ?? null,
+              }
+            : s,
+        ),
+      );
+      setNotice(altegioServiceId > 0 ? `В Altegio як «${target?.title || altegioServiceId}»` : "Пару в Altegio прибрано");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Помилка");
     }
@@ -512,7 +555,24 @@ export default function JournalServicesPage() {
                 </td>
                 <td className={`${tdClass} text-gray-600`}>
                   {(s.altegioLinks || []).length === 0 ? (
-                    <span className="text-gray-400">—</span>
+                    <select
+                      className={`rounded border px-1 py-0.5 text-[11px] max-w-[14rem] ${s.altegioWriteAsServiceId ? "border-slate-200" : "border-red-300 text-red-600"}`}
+                      title="Під якою послугою Altegio дублювати цю послугу (сума — з запису Kresco)"
+                      value={s.altegioWriteAsServiceId || 0}
+                      onChange={(e) => void setWriteAs(s.id, Number(e.target.value))}
+                    >
+                      <option value={0}>В Altegio як… (не обрано)</option>
+                      {altegioOptions.map((o) => (
+                        <option key={o.altegioServiceId} value={o.altegioServiceId}>
+                          {o.title} · {o.altegioServiceId}
+                        </option>
+                      ))}
+                      {s.altegioWriteAsServiceId && !altegioOptions.some((o) => o.altegioServiceId === s.altegioWriteAsServiceId) ? (
+                        <option value={s.altegioWriteAsServiceId}>
+                          {s.altegioWriteAsTitle || "Послуга Altegio"} · {s.altegioWriteAsServiceId}
+                        </option>
+                      ) : null}
+                    </select>
                   ) : (
                     <details>
                       <summary className="cursor-pointer tabular-nums">

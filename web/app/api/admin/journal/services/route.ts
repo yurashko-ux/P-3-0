@@ -66,6 +66,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, service });
     }
 
+    // «В Altegio як…»: під якою послугою Altegio дублювати рядок послуги лише з Kresco
+    if (body.action === "writeAs" && body.id) {
+      const altegioServiceId = Number(body.altegioServiceId) || 0;
+      const service = await updateSalonService(String(body.id), {
+        altegioWriteAs: altegioServiceId > 0 ? { altegioServiceId, title: String(body.altegioTitle || "") } : null,
+      });
+      return NextResponse.json({ ok: true, service });
+    }
+
     // Оновлення повної ціни Kresco (mapped і kresco-only)
     if (body.action === "salePrice" && body.id) {
       const service = await updateSalonService(String(body.id), {

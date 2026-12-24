@@ -454,6 +454,9 @@ model SalonService {
   isActive    Boolean  @default(true)
   /// mapped | kresco
   source      String   @default("mapped")
+  /// Послуга лише в Kresco: під якою послугою Altegio дублювати рядок (сума — з рядка Kresco)
+  altegioWriteAsServiceId Int?
+  altegioWriteAsTitle     String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 

@@ -242,7 +242,15 @@ export async function resolveDefaultAltegioServiceId(serviceId: string): Promise
 export async function resolveAltegioServiceIdForWrite(service: {
   id: string;
   source?: string | null;
+  altegioWriteAsServiceId?: number | null;
 }): Promise<number | null> {
+  // Поле довідника «В Altegio як…» (послуга лише в Kresco → наявна послуга Altegio; сума — з рядка Kresco)
+  const fromField =
+    service.altegioWriteAsServiceId !== undefined
+      ? service.altegioWriteAsServiceId
+      : (await prisma.salonService.findUnique({ where: { id: service.id }, select: { altegioWriteAsServiceId: true } }))
+          ?.altegioWriteAsServiceId;
+  if (fromField && fromField > 0) return fromField;
   const writeAs = ALTEGIO_WRITE_AS[service.id];
   if (writeAs) return writeAs.altegioServiceId;
   if (service.source === "kresco") return null;
@@ -521,7 +529,7 @@ export async function importFullCatalogFromAltegio(dryRun: boolean): Promise<Cat
   }
 
   const krescoWithoutAltegio = services
-    .filter((s) => s.isActive && !pairedServiceIds.has(s.id) && !ALTEGIO_WRITE_AS[s.id])
+    .filter((s) => s.isActive && !pairedServiceIds.has(s.id) && !ALTEGIO_WRITE_AS[s.id] && !s.altegioWriteAsServiceId)
     .map((s) => ({ id: s.id, title: s.title, kind: s.kind, salePrice: s.salePrice }));
 
   if (!dryRun && writes.length > 0) {
@@ -627,6 +635,8 @@ export async function updateSalonService(
     durationSec?: number;
     salePrice?: number;
     isActive?: boolean;
+    /** «В Altegio як…»: null — очистити */
+    altegioWriteAs?: { altegioServiceId: number; title: string } | null;
   },
 ) {
   const existing = await prisma.salonService.findUnique({ where: { id } });
@@ -637,7 +647,18 @@ export async function updateSalonService(
     durationSec?: number;
     salePrice?: number;
     isActive?: boolean;
+    altegioWriteAsServiceId?: number | null;
+    altegioWriteAsTitle?: string | null;
   } = {};
+  if (data.altegioWriteAs !== undefined) {
+    const target = data.altegioWriteAs;
+    if (target && !(Number(target.altegioServiceId) > 0)) throw new Error("Оберіть послугу Altegio");
+    patch.altegioWriteAsServiceId = target ? Math.round(Number(target.altegioServiceId)) : null;
+    patch.altegioWriteAsTitle = target ? String(target.title || "").trim() || null : null;
+    console.log(
+      `[journal/services] «${existing.title}» в Altegio як ${patch.altegioWriteAsServiceId ?? "—"} ${patch.altegioWriteAsTitle ?? ""}`,
+    );
+  }
   if (data.title != null) {
     const title = String(data.title).trim();
     if (!title) throw new Error("Назва не може бути порожньою");

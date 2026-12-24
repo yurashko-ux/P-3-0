@@ -454,6 +454,25 @@ export async function upsertSalonAppointmentFromAltegio(
 
 /** Позначка запису, проведеного лише в Kresco (немає дубля в Altegio — свідомо, не помилка). */
 const ALTEGIO_NOT_MIRRORED = "Altegio: не продубльовано — ";
+const KRESCO_ONLY_SERVICES_REASON = "лише послуги Kresco без пари в Altegio (поле «В Altegio як…» у довіднику)";
+
+/**
+ * Після вдалого дубля: якщо частина рядків не має послуги Altegio (послуга лише в Kresco без «В Altegio як…»),
+ * запис в Altegio неповний — ставимо позначку (status лишається synced, повтор не допоможе).
+ */
+async function markServicesWithoutAltegioPair(appointmentId: string): Promise<boolean> {
+  const appt = await prisma.salonAppointment.findUnique({
+    where: { id: appointmentId },
+    select: { status: true, syncError: true, altegioRecordId: true, lines: { select: { altegioServiceId: true, title: true } } },
+  });
+  if (!appt || appt.status !== "synced" || appt.syncError || !(Number(appt.altegioRecordId) > 0)) return false;
+  const missing = appt.lines.filter((l) => !(Number(l.altegioServiceId) > 0)).map((l) => l.title);
+  if (missing.length === 0) return false;
+  const reason = `${ALTEGIO_NOT_MIRRORED}послуги без пари в Altegio: ${missing.join(", ")}`.slice(0, 500);
+  console.warn(`[journal] Запис ${appointmentId}: в Altegio без рядків ${missing.join(", ")} — позначка`);
+  await prisma.salonAppointment.update({ where: { id: appointmentId }, data: { syncError: reason } });
+  return true;
+}
 /** Причина: клієнта без телефону й номера Altegio в Altegio не створити (лише після перемикання). */
 const CLIENT_WITHOUT_PHONE_REASON = "клієнт без телефону і номера Altegio";
 
@@ -934,6 +953,14 @@ async function applyCardExtras(
 }
 
 export async function createAppointmentFromKresco(input: KrescoAppointmentInput) {
+  const saved = await createAppointmentFromKrescoInner(input);
+  if (await markServicesWithoutAltegioPair(saved.id)) {
+    return prisma.salonAppointment.findUniqueOrThrow({ where: { id: saved.id }, include: appointmentWriteInclude });
+  }
+  return saved;
+}
+
+async function createAppointmentFromKrescoInner(input: KrescoAppointmentInput) {
   const ctx = await loadWriteContext(input, { isCreate: true });
   const kyivDay = kyivYmdFromDateTimeInput(ctx.datetime) || "";
   const snap = snapshotFromDirectClient(ctx.client);
@@ -1009,7 +1036,7 @@ export async function createAppointmentFromKresco(input: KrescoAppointmentInput)
       where: { id: pending.id },
       data: {
         status: "synced",
-        syncError: "лише Kresco-послуги (без Altegio id)",
+        syncError: `${ALTEGIO_NOT_MIRRORED}${KRESCO_ONLY_SERVICES_REASON}`,
       },
       include: appointmentWriteInclude,
     });
@@ -1244,7 +1271,7 @@ export async function pushAppointmentToAltegio(
       console.log(`[journal] Запис ${appt.id}: лише Kresco-послуги — в Altegio не дублюємо`);
       await prisma.salonAppointment.update({
         where: { id: appt.id },
-        data: { status: "synced", syncError: "лише Kresco-послуги (без Altegio id)" },
+        data: { status: "synced", syncError: `${ALTEGIO_NOT_MIRRORED}${KRESCO_ONLY_SERVICES_REASON}` },
       });
       return { ok: true, error: null };
     }
@@ -1322,6 +1349,7 @@ export async function pushAppointmentToAltegio(
       where: { id: appt.id },
       data: { status: "synced", syncError: null, altegioClientId: clientId },
     });
+    await markServicesWithoutAltegioPair(appt.id);
     return { ok: true, error: null };
   } catch (err) {
     const message = readableAltegioWriteError(err instanceof Error ? err.message : String(err));
