@@ -154,6 +154,77 @@ async function upsertDay(altegioStaffId: number, kyivDay: string, slots: WorkSlo
   });
 }
 
+export type ScheduleDiff = { altegioStaffId: number; kyivDay: string; kresco: WorkSlot[]; altegio: WorkSlot[] };
+
+function slotsKey(slots: WorkSlot[] | undefined): string {
+  // Порівнюємо лише час (порядок полів у JSON бази й Altegio різний)
+  return [...(slots || [])]
+    .map((x) => `${x.from}-${x.to}`)
+    .sort()
+    .join(",");
+}
+
+/**
+ * Звірка графіка Kresco з Altegio (лише читання): майстри Команди з номером Altegio, дні від today.
+ * Вихідний = порожні слоти з обох боків.
+ */
+export async function compareWorkScheduleWithAltegio(from: string, to: string, today: string) {
+  const start = from > today ? from : today;
+  if (start > to) return { compared: 0, diffs: [] as ScheduleDiff[] };
+  const [altegio, rows, members] = await Promise.all([
+    readSchedule(resolveJournalCompanyId(), start, to),
+    prisma.teamWorkDay.findMany({
+      where: { kyivDay: { gte: start, lte: to }, altegioStaffId: { not: null } },
+      select: { altegioStaffId: true, kyivDay: true, slots: true },
+    }),
+    prisma.teamMember.findMany({
+      where: { isActive: true, hiddenAt: null, altegioStaffId: { not: null } },
+      select: { altegioStaffId: true },
+    }),
+  ]);
+  const staffIds = new Set(members.map((m) => Number(m.altegioStaffId)));
+  const kresco = new Map(rows.map((r) => [`${r.altegioStaffId}|${r.kyivDay}`, r.slots as WorkSlot[]]));
+  const keys = new Set<string>();
+  for (const key of [...kresco.keys(), ...altegio.keys()]) {
+    if (staffIds.has(Number(key.split("|")[0]))) keys.add(key);
+  }
+  const diffs: ScheduleDiff[] = [];
+  for (const key of keys) {
+    const k = kresco.get(key) || [];
+    const a = altegio.get(key) || [];
+    if (slotsKey(k) === slotsKey(a)) continue;
+    const [staffId, kyivDay] = key.split("|");
+    diffs.push({ altegioStaffId: Number(staffId), kyivDay, kresco: k, altegio: a });
+  }
+  diffs.sort((x, y) => x.kyivDay.localeCompare(y.kyivDay) || x.altegioStaffId - y.altegioStaffId);
+  return { compared: keys.size, diffs };
+}
+
+/** Після перемикання: досилає в Altegio дні, де графік відрізняється від Kresco (Kresco головний). */
+export async function pushWorkScheduleToAltegio(from: string, to: string, today: string) {
+  const { compared, diffs } = await compareWorkScheduleWithAltegio(from, to, today);
+  // Групуємо: один майстер + однакові слоти → один запит з кількома датами
+  const groups = new Map<string, { staffId: number; slots: WorkSlot[]; dates: string[] }>();
+  for (const d of diffs) {
+    const key = `${d.altegioStaffId}|${slotsKey(d.kresco)}`;
+    const g = groups.get(key) || { staffId: d.altegioStaffId, slots: d.kresco, dates: [] };
+    g.dates.push(d.kyivDay);
+    groups.set(key, g);
+  }
+  let pushed = 0;
+  const errors: string[] = [];
+  for (const g of groups.values()) {
+    try {
+      await pushScheduleToAltegio(resolveJournalCompanyId(), [g.staffId], g.dates, g.slots, g.slots.length === 0);
+      pushed += g.dates.length;
+    } catch (err) {
+      errors.push(`${g.staffId}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200));
+    }
+  }
+  console.log(`[journal/schedule] Kresco → Altegio: порівняно ${compared}, розбіжностей ${diffs.length}, дослано ${pushed}`);
+  return { compared, diffs: diffs.length, pushed, errors };
+}
+
 export async function syncWorkScheduleFromAltegio(from: string, to: string) {
   const fromAltegio = await readSchedule(resolveJournalCompanyId(), from, to);
   const stats = await storeSchedule(fromAltegio, from, to);
@@ -162,8 +233,8 @@ export async function syncWorkScheduleFromAltegio(from: string, to: string) {
 
 export async function loadWorkSchedule(from: string, to: string): Promise<WorkSchedule> {
   const [staff, stored] = await Promise.all([listJournalStaff({ withKrescoOnly: true }), readStoredSchedule(from, to)]);
-  // Місяць ще не імпортовано: забираємо з Altegio і зберігаємо.
-  const slots = stored.size > 0 ? stored : await importedSchedule(from, to);
+  // Місяць ще не імпортовано: забираємо з Altegio і зберігаємо (лише до перемикання; після — графік веде Kresco).
+  const slots = stored.size > 0 || (await isKrescoMaster()) ? stored : await importedSchedule(from, to);
   const masters = staff.filter((row) => isCalendarMaster(row) && hasAssignedPosition(row));
   const photos = await Promise.all(
     masters.map((row) => (row.teamMemberId ? readTeamMemberAvatar(row.teamMemberId).catch(() => null) : null)),
