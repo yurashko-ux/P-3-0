@@ -127,13 +127,104 @@ export async function fetchFinanceReportDiscountTotal(year: number, month: numbe
     return 0;
   }
 
-  return fetchDiscountTotalForDateRange(period.start, period.end);
+  const split = await splitDiscountPeriodBySwitch(period.start, period.end);
+  let total = 0;
+  if (split.altegio) total += await fetchDiscountTotalForDateRange(split.altegio.start, split.altegio.end);
+  if (split.kresco) {
+    const details = await fetchKrescoDiscountDetails(split.kresco.start, split.kresco.end);
+    total += details.reduce((sum, row) => sum + row.discount, 0);
+  }
+  return Math.round(total * 100) / 100;
+}
+
+/** День перемикання на Kresco ділить період знижок: до нього — Altegio (Z-звіт), з нього — чеки Kresco. */
+async function splitDiscountPeriodBySwitch(
+  start: string,
+  end: string,
+): Promise<{ altegio: { start: string; end: string } | null; kresco: { start: string; end: string } | null }> {
+  const { getKrescoModeState } = await import("@/lib/kresco-mode");
+  const state = await getKrescoModeState();
+  const switchDay =
+    state.mode !== "altegio" && state.changedAt
+      ? new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv" }).format(new Date(state.changedAt))
+      : "";
+  if (!switchDay || switchDay > end) return { altegio: { start, end }, kresco: null };
+  if (switchDay <= start) return { altegio: null, kresco: { start, end } };
+  const [y, m, d] = switchDay.split("-").map(Number);
+  const dayBefore = new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+  return { altegio: { start, end: dayBefore }, kresco: { start: switchDay, end } };
+}
+
+/**
+ * Знижки з чеків Kresco: по рядку послуги базова ціна × кількість − сума рядка.
+ * Товари без знижки: у рядку товару немає базової ціни, лише ціна продажу.
+ */
+export async function fetchKrescoDiscountDetails(start: string, end: string): Promise<DiscountVisitDetail[]> {
+  const { prisma } = await import("@/lib/prisma");
+  const checkouts = await prisma.salonCheckout.findMany({
+    where: { kyivDay: { gte: start, lte: end }, status: { not: "void" }, appointment: { status: { not: "deleted" } } },
+    select: {
+      kyivDay: true,
+      appointment: {
+        select: {
+          altegioRecordId: true,
+          altegioVisitId: true,
+          altegioStaffId: true,
+          staffName: true,
+          clientName: true,
+          lines: { select: { title: true, amount: true, cost: true, firstCost: true } },
+        },
+      },
+    },
+  });
+  const rows: DiscountVisitDetail[] = [];
+  for (const c of checkouts) {
+    const a = c.appointment;
+    if (!a) continue;
+    for (const line of a.lines) {
+      const discount =
+        Math.round(((Number(line.firstCost) || 0) * (Number(line.amount) || 0) - (Number(line.cost) || 0)) * 100) / 100;
+      if (discount < 0.01) continue;
+      const [first, ...rest] = (a.clientName || "").trim().split(/\s+/);
+      rows.push({
+        clientId: null,
+        clientName: first || "Клієнт",
+        clientLastName: rest.join(" "),
+        visitDate: c.kyivDay,
+        recordId: a.altegioRecordId,
+        visitId: a.altegioVisitId,
+        staffId: a.altegioStaffId,
+        staffName: a.staffName || "",
+        serviceTitle: line.title,
+        discount,
+      });
+    }
+  }
+  console.log("[finance-report] Знижки з чеків Kresco", {
+    start,
+    end,
+    checkouts: checkouts.length,
+    rows: rows.length,
+    total: Math.round(rows.reduce((s, r) => s + r.discount, 0) * 100) / 100,
+  });
+  return rows;
 }
 
 export async function fetchFinanceReportDiscountDetails(year: number, month: number): Promise<DiscountVisitDetail[]> {
   const period = getFinanceReportDiscountPeriod(year, month);
   if (!period) return [];
+  const split = await splitDiscountPeriodBySwitch(period.start, period.end);
+  const rows: DiscountVisitDetail[] = [];
+  if (split.altegio) rows.push(...(await fetchAltegioDiscountDetails(year, month, split.altegio)));
+  if (split.kresco) rows.push(...(await fetchKrescoDiscountDetails(split.kresco.start, split.kresco.end)));
+  return rows;
+}
 
+async function fetchAltegioDiscountDetails(
+  year: number,
+  month: number,
+  period: { start: string; end: string },
+): Promise<DiscountVisitDetail[]> {
   const locationId = resolveAltegioLocationIdForFinanceReport();
   if (!locationId) return [];
 
