@@ -20,6 +20,8 @@ import {
 import type { DirectClient } from "@/lib/direct-types";
 import { countLeadsStatsRecordsOnKyivDay } from "@/lib/direct-leads-stats-filters";
 import { fetchFinanceSummary } from "@/lib/altegio/analytics";
+import { fetchKrescoFinanceSummary } from "@/lib/finance/report-kresco";
+import { isKrescoMaster } from "@/lib/kresco-mode";
 import { ensureLeadSources } from "@/lib/lead-sources";
 
 /** Рядок джерела нових лідів у щоденному звіті (лише кількість, без IG-юзернеймів). */
@@ -120,12 +122,47 @@ async function fetchAltegioTurnoverForKyivDay(kyivDay: string): Promise<number |
   }
 }
 
+/** Оборот дня з чеків Kresco (ті самі правила, що у фінзвіті Kresco: виручка в день надходження грошей). */
+async function fetchKrescoTurnoverForKyivDay(kyivDay: string): Promise<number | null> {
+  try {
+    const summary = await fetchKrescoFinanceSummary(kyivDay, kyivDay);
+    return Number.isFinite(summary.totals.total) ? summary.totals.total : null;
+  } catch (err) {
+    console.warn("[reports/daily-ops] Не вдалося порахувати оборот Kresco", {
+      kyivDay,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
+/**
+ * Оборот дня для звіту: до перемикання — Altegio (Kresco — тінь у лог для звірки),
+ * після перемикання — Kresco (Altegio — тінь).
+ */
+async function fetchTurnoverForKyivDay(kyivDay: string, krescoMaster: boolean): Promise<number | null> {
+  const [altegio, kresco] = await Promise.all([
+    fetchAltegioTurnoverForKyivDay(kyivDay),
+    fetchKrescoTurnoverForKyivDay(kyivDay),
+  ]);
+  console.log("[reports/daily-ops] Оборот дня: Altegio vs Kresco", {
+    kyivDay,
+    altegio,
+    kresco,
+    diff: altegio != null && kresco != null ? Math.round((kresco - altegio) * 100) / 100 : null,
+    source: krescoMaster ? "kresco" : "altegio",
+  });
+  return krescoMaster ? kresco : altegio;
+}
+
 export async function buildDailyOpsReport(options?: {
   kyivDay?: string | null;
 }): Promise<DailyOpsReportData> {
   const kyivDay = getTodayKyiv(options?.kyivDay);
+  const krescoMaster = await isKrescoMaster();
   let clients = await getAllDirectClients();
-  clients = await enrichClientsWithKvConsultCreatedAt(clients);
+  // Після перемикання дату створення консультації пише в картку журнал Kresco — журнал подій Altegio не потрібен
+  if (!krescoMaster) clients = await enrichClientsWithKvConsultCreatedAt(clients);
 
   const periodStats = computePeriodStats(clients, {
     clientsForBookedStats: clients,
@@ -138,7 +175,7 @@ export async function buildDailyOpsReport(options?: {
     computeBinotelCallsFilterCountsFromDb({ kyivDay }),
     getActiveBaseDailyMetrics(kyivDay),
     getBinotelIncomingMissedOnKyivDay(kyivDay),
-    fetchAltegioTurnoverForKyivDay(kyivDay),
+    fetchTurnoverForKyivDay(kyivDay, krescoMaster),
   ]);
 
   const paidCreated = countPaidRecordsCreatedOnKyivDay(clients as DirectClient[], kyivDay);
