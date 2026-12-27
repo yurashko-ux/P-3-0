@@ -62,7 +62,7 @@ export async function POST(req: NextRequest) {
         sanitizeMeta(error instanceof Error ? error.message : String(error)),
       );
     }
-    console.log("[facebook/webhook] Коментар", { verb: comment.verb, isAd: comment.isAd, hasAuthor: Boolean(comment.authorId), status });
+    console.log("[facebook/webhook] Коментар", { verb: comment.verb, isAd: comment.isAd, hasAuthor: Boolean(comment.authorId), fields: comment.fields.join(","), status });
     // Спільний журнал «Останні вебхуки Instagram» в адмінці.
     await rememberInstagramWebhook({
       receivedAt: comment.receivedAt.toISOString(),

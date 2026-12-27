@@ -5,6 +5,7 @@
 import { prisma } from "@/lib/prisma";
 import { DIRECT_STATE_COMMENT, DIRECT_STATE_OUTGOING_FIRST } from "@/lib/lead-sources";
 import { getDirectManager } from "@/lib/direct-masters/store";
+import { graphCall, graphCallFailed, loadInstagramPageToken } from "@/lib/instagram-webhook";
 
 /** source у DirectMessage для коментаря на сторінці Facebook. */
 export const FACEBOOK_COMMENT_SOURCE = "facebook_comment";
@@ -26,6 +27,8 @@ export type FacebookComment = {
   parentId: string | null;
   permalink: string | null;
   isAd: boolean;
+  /** Назви полів події — для діагностики, без вмісту. */
+  fields: string[];
   receivedAt: Date;
 };
 
@@ -70,6 +73,31 @@ function safePermalink(value: unknown, postId: string): string | null {
   return /^[0-9_]+$/.test(postId) ? `https://www.facebook.com/${postId}` : null;
 }
 
+const NO_TEXT = "(без тексту)";
+
+/** Текст коментаря прямо від Meta: у самій події його іноді немає (бачили 27.12.2026 під Reels). */
+async function fetchCommentText(commentId: string, pageId: string): Promise<string | null> {
+  const token = (process.env.FACEBOOK_ACCESS_TOKEN || "").trim();
+  if (!token || !/^[0-9_]+$/.test(commentId)) return null;
+  const loaded = await loadInstagramPageToken(token, pageId);
+  if (graphCallFailed(loaded)) {
+    console.warn("[facebook/comments] Немає доступу до сторінки, щоб дочитати текст", loaded.code, loaded.message);
+    return null;
+  }
+  const result = await graphCall(commentId, loaded.pageToken, { fields: "message,attachment" });
+  if (graphCallFailed(result)) {
+    console.warn("[facebook/comments] Meta не віддала текст коментаря", result.code, result.message);
+    return null;
+  }
+  const type = str(asRecord(result.data.attachment)?.type);
+  console.log("[facebook/comments] Дочитали коментар", { hasText: Boolean(str(result.data.message)), attachment: type || null });
+  if (str(result.data.message)) return str(result.data.message);
+  if (/sticker/.test(type)) return "Стікер";
+  if (/animated|gif/.test(type)) return "GIF";
+  if (/photo/.test(type)) return "📷 Фото";
+  return /video/.test(type) ? "🎬 Відео" : null;
+}
+
 /** Коментарі з тіла вебхука. Лайки, дописи й події чужих сторінок відкидаємо. */
 export function parseFacebookComments(body: unknown, pageId: string): FacebookComment[] {
   const root = asRecord(body);
@@ -93,7 +121,8 @@ export function parseFacebookComments(body: unknown, pageId: string): FacebookCo
       found.push({
         commentId,
         verb,
-        text: str(value.message) || (value.photo ? "📷 Фото" : value.video ? "🎬 Відео" : "(без тексту)"),
+        text: str(value.message) || (value.photo ? "📷 Фото" : value.video ? "🎬 Відео" : NO_TEXT),
+        fields: Object.keys(value),
         authorId: str(from?.id),
         authorName: str(from?.name).slice(0, 200),
         postId,
@@ -189,10 +218,13 @@ export async function saveFacebookComment(comment: FacebookComment, pageId: stri
   }
   if (existing) {
     if (comment.verb !== "edited") return "вже було";
-    await prisma.directMessage.update({ where: { id }, data: { text: comment.text.slice(0, 4000) } });
+    const edited = comment.text === NO_TEXT ? await fetchCommentText(comment.commentId, pageId) : comment.text;
+    if (!edited) return "змінено, нового тексту Meta не віддала";
+    await prisma.directMessage.update({ where: { id }, data: { text: edited.slice(0, 4000) } });
     return "текст оновлено";
   }
 
+  const text = comment.text === NO_TEXT ? (await fetchCommentText(comment.commentId, pageId)) || NO_TEXT : comment.text;
   const card = await ensureFacebookCard(comment.authorId, comment.receivedAt, DIRECT_STATE_COMMENT);
   const raw: FacebookCommentRaw = {
     kind: "comment",
@@ -209,7 +241,7 @@ export async function saveFacebookComment(comment: FacebookComment, pageId: stri
         id,
         clientId: card.id,
         direction: "incoming",
-        text: comment.text.slice(0, 4000),
+        text: text.slice(0, 4000),
         messageId: comment.commentId,
         source: FACEBOOK_COMMENT_SOURCE,
         receivedAt: comment.receivedAt,
