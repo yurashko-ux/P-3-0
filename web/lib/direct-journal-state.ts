@@ -24,14 +24,14 @@ export type JournalDirectFields = {
   paidServiceAttended: boolean | null;
 };
 
-function isConsultation(appointment: JournalAppointment): boolean {
+export function isConsultation(appointment: Pick<JournalAppointment, "lines">): boolean {
   return appointment.lines.some(
     (line) => isConsultationServiceKind(line.kind) || /консультаці/i.test(line.title),
   );
 }
 
 /** Платний запис — будь-яка послуга, крім консультації. Ціни майбутніх записів у журналі часто ще 0, тому суму не перевіряємо. */
-function isPaid(appointment: JournalAppointment): boolean {
+export function isPaid(appointment: Pick<JournalAppointment, "lines">): boolean {
   return appointment.lines.some((line) => {
     if (!line.title.trim() || isConsultationServiceKind(line.kind)) return false;
     return isHairExtensionServiceTitle(line.title) || !/консультаці/i.test(line.title);

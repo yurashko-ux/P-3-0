@@ -161,6 +161,54 @@ export async function fetchStaffDailyPeriodTurnoverUAH(
   }
 }
 
+export type StaffPeriodSplit = { turnoverUah: number; goodsUah: number };
+
+/**
+ * Той самий денний payroll, що й fetchStaffDailyPeriodTurnoverUAH, але з окремою сумою товарів
+ * (goods_sales_sum, волосся разом з іншими товарами). null — Altegio не віддав дані.
+ */
+export async function fetchStaffDailyPeriodSplitUAH(
+  locationId: number,
+  teamMemberId: number,
+  dateFrom: string,
+  dateTo: string,
+): Promise<StaffPeriodSplit | null> {
+  const qs = new URLSearchParams({ date_from: dateFrom, date_to: dateTo });
+  try {
+    const raw = await altegioFetch<any>(
+      `company/${locationId}/salary/period/staff/daily/${teamMemberId}?${qs.toString()}`,
+      { method: 'GET' },
+      1,
+      200,
+      15000,
+    );
+    const data = raw?.data ?? raw;
+    if (!hasDailyPayrollShape(data)) {
+      console.warn('[altegio/staff-period-income] ⚠️ split: неочікувана форма data', { teamMemberId, dateFrom, dateTo });
+      return null;
+    }
+    let turnoverUah = 0;
+    let goodsUah = 0;
+    for (const calc of extractDailyPeriodCalculationObjects(data)) {
+      const row = calc as Record<string, unknown>;
+      const services = parseDayTotalSumField(row.services_sum ?? row.servicesSum);
+      const goods = parseDayTotalSumField(row.goods_sales_sum ?? row.goodsSalesSum);
+      const total = parseDayTotalSumField(row.total_sum ?? row.totalSum);
+      turnoverUah += total > 0 ? total : services + goods;
+      goodsUah += goods;
+    }
+    return { turnoverUah, goodsUah };
+  } catch (err) {
+    console.warn('[altegio/staff-period-income] ⚠️ split: помилка', {
+      teamMemberId,
+      dateFrom,
+      dateTo,
+      error: err instanceof Error ? err.message.slice(0, 200) : String(err),
+    });
+    return null;
+  }
+}
+
 /**
  * Дохід (виручка) майстра за період з розрахунку Altegio (агрегат за весь період).
  * При 403/404/мережевій помилці повертає ok:false — викликач може лишити fallback (наприклад Direct).

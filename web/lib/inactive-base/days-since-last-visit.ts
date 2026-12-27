@@ -9,6 +9,8 @@ import {
 
 /** Активна база: 0–100 днів включно; випадають лише на 101+ день з останнього візиту (якщо немає майбутнього запису). */
 export const ACTIVE_BASE_MAX_DAYS = 100;
+/** Після стількох днів без запису клієнтці час повертатись (KPI майстра: попередження до втрати). */
+export const RETURN_DUE_AFTER_DAYS = 60;
 
 export type LastAttendedVisitClient = {
   consultationAttended?: boolean | null;
