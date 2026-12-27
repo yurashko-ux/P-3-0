@@ -566,6 +566,9 @@ function ConversationTable({
                                 <span className="opacity-80">{` (${c.visits})`}</span>
                               ) : null}
                             </Link>
+                            {usernameRaw.startsWith("__fb__") ? (
+                              <span className="text-[10px] font-semibold leading-none text-blue-600">Facebook</span>
+                            ) : null}
                             {showClientMarks && invalidIg ? (
                               <span className="text-[10px] font-semibold leading-none text-red-600">{invalidIg}</span>
                             ) : null}

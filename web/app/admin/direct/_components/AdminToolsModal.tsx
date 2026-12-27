@@ -2634,11 +2634,13 @@ export function AdminToolsModal({
         },
         {
           icon: "🔎",
-          label: "Перевірити дозволи й підписку на коментарі Facebook",
+          label: "Перевірити дозволи й підписку Facebook (коментарі, повідомлення)",
           endpoint: "/api/admin/direct/facebook-comments-setup",
           method: "GET" as const,
           successMessage: (data: any) =>
             `Коментарі Facebook: ${(data?.subscribedFields || []).includes("feed") ? "підключено" : "не підключено"}\n` +
+            `Повідомлення Facebook: ${(data?.subscribedFields || []).includes("messages") ? "підключено" : "не підключено"}\n` +
+            `Секрет застосунку: ${data?.signatureCheck ? "є" : "немає, події не приймаються"}\n` +
             `Сторінка підписана на: ${(data?.subscribedFields || []).join(", ") || "нічого"}\n` +
             `Дозволи: ${(data?.granted || []).join(", ") || "Meta не віддала"}\n` +
             `Бракує: ${data?.missing ? data.missing.join(", ") || "нічого" : "невідомо"}\n\n` +
@@ -2646,11 +2648,11 @@ export function AdminToolsModal({
         },
         {
           icon: "📡",
-          label: "Підключити коментарі Facebook",
+          label: "Підключити коментарі й повідомлення Facebook",
           endpoint: "/api/admin/direct/facebook-comments-setup",
           method: "POST" as const,
           confirm:
-            "Підписати сторінку Home of Beauty Lviv на коментарі Facebook?\n\nЦе зміна в Meta. Наявні підписки сторінки зберігаються, нікому нічого не надсилаємо.",
+            "Підписати сторінку Home of Beauty Lviv на коментарі й повідомлення Facebook?\n\nЦе зміна в Meta. Наявні підписки сторінки зберігаються, нікому нічого не надсилаємо.",
           successMessage: (data: any) =>
             `${data?.changed ? "Підключено." : "Уже було підключено."}\n` +
             `Сторінка підписана на: ${(data?.subscribedFields || []).join(", ")}`,

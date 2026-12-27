@@ -83,8 +83,19 @@ export function instagramAppSecret(): string {
   ).trim();
 }
 
-export function instagramSignatureOk(rawBody: string, header: string | null): boolean {
-  const secret = instagramAppSecret();
+/**
+ * Секрет для адреси Facebook. Окрема змінна: INSTAGRAM_APP_SECRET одразу вмикає перевірку підпису
+ * і для Instagram, а з хибним секретом Direct перестав би приходити.
+ */
+export function facebookAppSecret(): string {
+  return (process.env.FACEBOOK_WEBHOOK_APP_SECRET || "").trim() || instagramAppSecret();
+}
+
+export function instagramSignatureOk(
+  rawBody: string,
+  header: string | null,
+  secret: string = instagramAppSecret(),
+): boolean {
   if (!secret || !header) return false;
   const expected = `sha256=${createHmac("sha256", secret).update(rawBody).digest("hex")}`;
   const left = Buffer.from(header);

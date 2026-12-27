@@ -983,7 +983,7 @@ export function MessagesHistoryModal({
                 {channel === 'telegram'
                   ? 'Telegram — історія'
                   : String(client.instagramUsername || '').startsWith('__fb__')
-                    ? 'Facebook — коментарі'
+                    ? 'Facebook — історія'
                     : 'Instagram — історія'}
               </h3>
               <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -1190,6 +1190,9 @@ export function MessagesHistoryModal({
                                       )}
                                       {comment.removed ? ' · видалено у Facebook' : null}
                                     </div>
+                                  ) : null}
+                                  {String(message.source || '').toLowerCase() === 'facebook_message' ? (
+                                    <div className="text-[10px] font-medium mb-0.5 text-blue-700">Повідомлення Facebook</div>
                                   ) : null}
                                   <div>{message.text}</div>
                                   <MessageMediaView files={message.media} />

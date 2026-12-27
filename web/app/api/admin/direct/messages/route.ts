@@ -169,7 +169,7 @@ function leadWhere(): Prisma.DirectClientWhereInput {
 }
 
 /** ManyChat писав і відповіді салону як incoming, тож пару «місяці тому → перша відповідь» не беремо. */
-const RELIABLE_REPLY_SOURCES = ["instagram_graph", "manual"] as const;
+const RELIABLE_REPLY_SOURCES = ["instagram_graph", "facebook_message", "manual"] as const;
 
 /**
  * Скільки розмов зараз чекають відповіді: останнє надійне Instagram-повідомлення — incoming.
@@ -202,7 +202,7 @@ async function countWaitingByAudience(audience: "clients" | "leads"): Promise<nu
         FROM "direct_messages" m
         WHERE m."clientId" = c.id
           AND (
-            m.source IN ('instagram_graph', 'manual')
+            m.source IN ('instagram_graph', 'facebook_message', 'manual')
             OR (
               m.source = 'instagram_reaction' AND LOWER(m.direction) = 'outgoing'
               -- Реакція на повідомлення, старше за останнє вхідне, не відповідає на нове питання.
@@ -219,7 +219,7 @@ async function countWaitingByAudience(audience: "clients" | "leads"): Promise<nu
                     FROM "direct_messages" i
                     WHERE i."clientId" = c.id
                       AND LOWER(i.direction) = 'incoming'
-                      AND i.source IN ('instagram_graph', 'manual')
+                      AND i.source IN ('instagram_graph', 'facebook_message', 'manual')
                     )
                   )
               )

@@ -22,7 +22,7 @@ function reactedMessageId(messageId: string | null | undefined): string | null {
 }
 
 /** Вхідні реакції (лайки) не стартують очікування; вихідні знімають його як будь-яка відповідь салону. */
-const RELIABLE_REPLY_SOURCES = new Set(["instagram_graph", "manual"]);
+const RELIABLE_REPLY_SOURCES = new Set(["instagram_graph", "facebook_message", "manual"]);
 
 export type ThreadReplyTime = {
   /** Середнє в хвилинах. null — ще не було жодної нашої відповіді на повідомлення клієнта. */

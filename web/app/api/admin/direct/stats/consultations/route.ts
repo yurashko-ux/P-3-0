@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { enrichClientsWithChannelChatMeta } from "@/lib/direct-clients-channel-chat-meta";
+import { loadFacebookAuthorNames } from "@/lib/facebook-comments";
 import { prisma } from "@/lib/prisma";
 import { isHiddenDirectMaster, loadHiddenStaffIndex } from "@/lib/team/hidden-staff";
 import { getKyivDayUtcBounds, getTodayKyiv, clientCountsTowardNewLeadsKpi } from "@/lib/direct-stats-config";
@@ -320,6 +321,12 @@ export async function GET(req: NextRequest) {
       anchorEndUtc: anchorEndUtc.toISOString(),
     });
 
+    // Люди з Facebook: імʼя навмисно не в картці, а в повідомленні (lib/facebook-comments.ts).
+    const facebookNames = await loadFacebookAuthorNames(clients);
+    for (const c of clients) {
+      if (!c.firstName && facebookNames.has(c.id)) c.firstName = facebookNames.get(c.id) ?? null;
+    }
+
     // Журнал Kresco має пріоритет над Direct, якщо консультація на інший день (або в Direct її немає).
     // Той самий день Kyiv — лишаємо дані Direct (вебхук уже обробив цей запис).
     // Лише для відображення: картку клієнта в БД не змінюємо.
@@ -616,7 +623,7 @@ export async function GET(req: NextRequest) {
             FROM "direct_messages" m
             WHERE m."clientId" IN (${Prisma.join(pageIds)})
               AND (
-                m.source IN ('instagram_graph', 'manual')
+                m.source IN ('instagram_graph', 'facebook_message', 'manual')
                 OR (m.source = 'instagram_reaction' AND LOWER(m.direction) = 'outgoing')
               )
             ORDER BY m."clientId", m."receivedAt" DESC, m.id DESC

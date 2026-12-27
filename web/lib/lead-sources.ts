@@ -193,7 +193,7 @@ export async function assignLeadSourceFromFirstIncoming(input: {
   if (input.leadAgency) return input.leadAgency;
   // Коментарі під постами — не перше вхідне в Direct.
   const prior = await prisma.directMessage.count({
-    where: { clientId: input.clientId, direction: "incoming", NOT: { source: DIRECT_MESSAGE_SOURCE_COMMENT } },
+    where: { clientId: input.clientId, direction: "incoming", source: { notIn: [DIRECT_MESSAGE_SOURCE_COMMENT, "facebook_comment"] } },
   });
   if (prior > 0) return null;
 

@@ -1,4 +1,4 @@
-// Коментарі Facebook: GET — лише подивитись дозволи й підписку, POST — додати подію feed до наявних.
+// Коментарі й повідомлення Facebook: GET — лише подивитись дозволи й підписку, POST — додати події до наявних.
 // Токени у відповідь і в логи не потрапляють.
 
 import { NextRequest, NextResponse } from "next/server";
@@ -7,7 +7,7 @@ import { isPreviewDeploymentHost } from "@/lib/auth-preview";
 import {
   graphCall,
   graphCallFailed,
-  instagramAppSecret,
+  facebookAppSecret,
   instagramWebhookVerifyToken,
   loadInstagramPageToken,
   readSubscribedFields,
@@ -18,7 +18,9 @@ export const runtime = "nodejs";
 export const maxDuration = 30;
 
 const CALLBACK_URL = "https://p-3-0.vercel.app/api/facebook/webhook";
-const NEEDED = ["pages_show_list", "pages_manage_metadata", "pages_read_engagement", "pages_read_user_content"];
+const NEEDED = ["pages_show_list", "pages_manage_metadata", "pages_read_engagement", "pages_read_user_content", "pages_messaging"];
+/** feed — коментарі, решта — Messenger: вхідні, відповіді салону, перехід з реклами. */
+const FIELDS = ["feed", "messages", "message_echoes", "messaging_referrals"];
 
 async function handle(req: NextRequest, subscribe: boolean) {
   const auth = await getAuthContext(req);
@@ -47,7 +49,7 @@ async function handle(req: NextRequest, subscribe: boolean) {
   const base = {
     callbackUrl: CALLBACK_URL,
     verifyToken: instagramWebhookVerifyToken(),
-    signatureCheck: Boolean(instagramAppSecret()),
+    signatureCheck: Boolean(facebookAppSecret()),
     granted,
     missing: granted ? NEEDED.filter((name) => !granted.includes(name)) : null,
   };
@@ -63,15 +65,15 @@ async function handle(req: NextRequest, subscribe: boolean) {
       error: `Поточну підписку сторінки прочитати не вдалося, тому нічого не змінено. ${before.message}`,
     });
   }
-  if (!subscribe || before.fields.includes("feed")) {
+  if (!subscribe || FIELDS.every((field) => before.fields.includes(field))) {
     return NextResponse.json({ ok: true, ...base, subscribedFields: before.fields, changed: false });
   }
 
-  // Meta не пише, чи POST замінює список, тому завжди надсилаємо наявні поля разом із feed.
+  // Meta не пише, чи POST замінює список, тому завжди надсилаємо наявні поля разом із новими.
   const posted = await graphCall(
     `${pageId}/subscribed_apps`,
     loaded.pageToken,
-    { subscribed_fields: [...before.fields, "feed"].join(",") },
+    { subscribed_fields: [...new Set([...before.fields, ...FIELDS])].join(",") },
     "POST",
   );
   if (graphCallFailed(posted)) return NextResponse.json({ ok: false, ...base, error: posted.message });
@@ -82,9 +84,9 @@ async function handle(req: NextRequest, subscribe: boolean) {
     ? `Підписку надіслано, але перевірити її не вдалося. ${after.message}`
     : lost.length
       ? `Після підписки зникли поля: ${lost.join(", ")}`
-      : fields.includes("feed")
+      : FIELDS.every((field) => fields.includes(field))
         ? null
-        : "Meta прийняла запит, але поля feed у підписці немає.";
+        : `Meta прийняла запит, але в підписці немає: ${FIELDS.filter((field) => !fields.includes(field)).join(", ")}`;
   console.log("[facebook-comments-setup] Сторінку підписано", { before: before.fields, after: fields });
   return NextResponse.json({
     ok: !problem,
