@@ -146,6 +146,8 @@ export function buildNoInstagramPlaceholderUsername(uniqueSuffix: string | numbe
 export function isTechnicalDirectInstagramUsername(username?: string | null): boolean {
   const u = String(username || '');
   if (u.startsWith(NO_IG_USERNAME_PREFIX)) return true;
+  // Картка з коментаря на сторінці Facebook (lib/facebook-comments.ts)
+  if (u.startsWith('__fb__')) return true;
   return u.startsWith('missing_instagram_') || u.startsWith('altegio_') || u.startsWith('no_instagram_');
 }
 

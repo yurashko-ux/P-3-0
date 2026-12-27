@@ -82,7 +82,7 @@ function sourceLabel(leadAgency?: string | null, leadAdId?: string | null, sourc
 
 /** Стани «ще не лід»: замість хмарки — їхня іконка. */
 const NOT_YET_LEAD_TITLES: Record<string, string> = {
-  comment: "Лише коментар під постом / Reels — у Direct ще не писала (не лід)",
+  comment: "Лише коментар у Instagram або Facebook — у Direct ще не писала (не лід)",
   "outgoing-first": "Розмову почали ми — людина ще не відповіла (не лід)",
 };
 

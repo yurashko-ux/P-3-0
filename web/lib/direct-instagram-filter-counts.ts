@@ -26,6 +26,7 @@ export async function computeInstInstagramCountsFromDb(): Promise<InstInstagramC
           AND "instagramUsername" NOT LIKE 'altegio_%'
           AND "instagramUsername" NOT LIKE 'binotel_%'
           AND "instagramUsername" NOT LIKE '__no_ig__%'
+          AND "instagramUsername" NOT LIKE '\\_\\_fb\\_\\_%'
           AND "altegioClientId" IS NOT NULL
       )::bigint AS "hasClient",
       COUNT(*) FILTER (
@@ -37,6 +38,7 @@ export async function computeInstInstagramCountsFromDb(): Promise<InstInstagramC
           AND "instagramUsername" NOT LIKE 'altegio_%'
           AND "instagramUsername" NOT LIKE 'binotel_%'
           AND "instagramUsername" NOT LIKE '__no_ig__%'
+          AND "instagramUsername" NOT LIKE '\\_\\_fb\\_\\_%'
         )
           AND "altegioClientId" IS NOT NULL
       )::bigint AS "missingClient",
@@ -48,6 +50,7 @@ export async function computeInstInstagramCountsFromDb(): Promise<InstInstagramC
           AND "instagramUsername" NOT LIKE 'altegio_%'
           AND "instagramUsername" NOT LIKE 'binotel_%'
           AND "instagramUsername" NOT LIKE '__no_ig__%'
+          AND "instagramUsername" NOT LIKE '\\_\\_fb\\_\\_%'
           AND "altegioClientId" IS NULL
       )::bigint AS "hasLead"
     FROM "direct_clients"

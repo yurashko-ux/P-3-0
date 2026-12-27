@@ -8,6 +8,7 @@ import { getAuthContext, hasPermission, verifyUserToken } from "@/lib/auth-rbac"
 import { isPreviewDeploymentHost } from "@/lib/auth-preview";
 import { enrichClientsWithChannelChatMeta } from "@/lib/direct-clients-channel-chat-meta";
 import { computeThreadReplyTime, type ThreadReplyTime } from "@/lib/direct-reply-time";
+import { loadFacebookAuthorNames } from "@/lib/facebook-comments";
 import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
@@ -323,6 +324,8 @@ export async function GET(req: NextRequest) {
     const byId = new Map(unordered.map((row) => [row.id, row]));
     const rows = orderedIds.map((id) => byId.get(id)).filter((row): row is NonNullable<typeof row> => Boolean(row));
 
+    // Імʼя автора з Facebook беремо з коментаря: у картці його навмисно немає.
+    const facebookNames = await loadFacebookAuthorNames(rows);
     const sourceNameByCode = new Map(sources.map((source) => [source.code, source.name]));
     const sourceMarkByCode = new Map(sources.map((source) => [source.code, source.mark]));
     const mapped = rows.map((row) => {
@@ -335,7 +338,7 @@ export async function GET(req: NextRequest) {
           : null;
       return {
         id: row.id,
-        firstName: row.firstName,
+        firstName: row.firstName || facebookNames.get(row.id) || null,
         lastName: row.lastName,
         instagramUsername: row.instagramUsername,
         phone: row.phone,

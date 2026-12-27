@@ -13,6 +13,7 @@ import {
   instagramAppSecret,
   instagramWebhookVerifyToken,
   loadInstagramPageToken,
+  readSubscribedFields,
 } from "@/lib/instagram-webhook";
 
 export const dynamic = "force-dynamic";
@@ -44,7 +45,7 @@ export async function POST(req: NextRequest) {
     verifyToken,
     signatureCheck: Boolean(instagramAppSecret()),
     // message_echoes — вихідні з застосунку Instagram (салон відповів у телефоні).
-    fields: ["messages", "message_echoes", "message_reactions", "messaging_referral"],
+    fields: ["messages", "comments", "message_echoes", "message_reactions", "messaging_referral"],
   };
 
   if (!verifyToken || !userToken || !pageId) {
@@ -83,52 +84,58 @@ export async function POST(req: NextRequest) {
     { base: INSTAGRAM_GRAPH, label: "instagram.com" },
     { base: GRAPH, label: "facebook.com" },
   ];
-  // Пробуємо підписатись на messages + echoes (вихідні салону) + реакції + referral.
-  // Якщо Meta відхилить окремі поля — поступово спрощуємо список.
+  // Коментарі є в кожному варіанті: краще відмова, ніж підписка без них.
+  // Якщо Meta відхилить окремі поля Direct — поступово спрощуємо список.
   const fieldOptions = [
-    "messages,message_echoes,message_reactions,messaging_referral",
-    "messages,message_echoes,message_reactions",
-    "messages,message_reactions,messaging_referral",
-    "messages,message_echoes",
-    "messages,message_reactions",
-    "messages,messaging_referral",
-    "messages",
+    ["messages", "comments", "message_echoes", "message_reactions", "messaging_referral"],
+    ["messages", "comments", "message_echoes", "message_reactions"],
+    ["messages", "comments", "message_reactions", "messaging_referral"],
+    ["messages", "comments", "message_echoes"],
+    ["messages", "comments", "message_reactions"],
+    ["messages", "comments", "messaging_referral"],
+    ["messages", "comments"],
   ];
-  let usedFields = "";
+  let usedFields: string[] = [];
+  let subscribedFields: string[] = [];
   outer: for (const target of targets) {
-    for (const fields of fieldOptions) {
+    // Meta не пише, чи POST замінює список, тому чинні поля завжди надсилаємо разом із новими.
+    // Не прочитали поточну підписку — нічого не змінюємо.
+    const before = await readSubscribedFields(loaded.igId, loaded.pageToken, userToken, target.base);
+    if (graphCallFailed(before)) {
+      attempts.push(`${target.label}: поточну підписку не прочитано, нічого не змінено. ${before.message}`);
+      continue;
+    }
+    const tried = new Set<string>();
+    for (const option of fieldOptions) {
+      const fields = [...new Set([...before.fields, ...option])];
+      const key = [...fields].sort().join(",");
+      if (tried.has(key)) continue;
+      tried.add(key);
       const subscribed = await graphCall(
         `${loaded.igId}/subscribed_apps`,
         loaded.pageToken,
-        { subscribed_fields: fields },
+        { subscribed_fields: fields.join(",") },
         "POST",
         target.base,
       );
       if (graphCallFailed(subscribed)) {
-        attempts.push(`${target.label} (${fields}): ${subscribed.message}`);
-        console.warn("[instagram-webhook-setup] Підписка не вдалась", target.label, fields, subscribed.code, subscribed.message);
+        attempts.push(`${target.label} (${fields.join(",")}): ${subscribed.message}`);
+        console.warn("[instagram-webhook-setup] Підписка не вдалась", target.label, fields.join(","), subscribed.code, subscribed.message);
         continue;
       }
       usedFields = fields;
-      attempts.length = 0;
+      const after = await readSubscribedFields(loaded.igId, loaded.pageToken, userToken, target.base);
+      subscribedFields = after.ok && after.fields.length ? after.fields : fields;
       break outer;
     }
   }
-  if (!usedFields) {
+  if (!usedFields.length) {
     return NextResponse.json({
       ok: false,
       ...base,
       instagramUsername: loaded.igUsername || null,
       error: `Адреса: ${INSTAGRAM_WEBHOOK_URL}\nКод перевірки: ${verifyToken}\n\n${attempts.join("\n")}`,
     });
-  }
-
-  const current = await graphCall(`${loaded.igId}/subscribed_apps`, loaded.pageToken, {}, "GET", INSTAGRAM_GRAPH);
-  let subscribedFields: string[] = usedFields.split(",");
-  if (!graphCallFailed(current) && Array.isArray(current.data.data)) {
-    const apps = current.data.data as Array<{ subscribed_fields?: string[] }>;
-    const fromMeta = apps.flatMap((app) => app.subscribed_fields || []);
-    if (fromMeta.length) subscribedFields = fromMeta;
   }
 
   console.log("[instagram-webhook-setup] Instagram підписано", {
@@ -138,7 +145,7 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({
     ok: true,
     ...base,
-    fields: usedFields.split(","),
+    fields: usedFields,
     instagramUsername: loaded.igUsername || null,
     subscribedFields,
   });

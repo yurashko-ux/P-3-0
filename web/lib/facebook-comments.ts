@@ -1,0 +1,226 @@
+// Коментарі зі сторінки Facebook (вебхук Meta: object=page, field=feed, item=comment).
+// Картка в Переписках без ліда. Імʼя автора лежить лише в rawData коментаря, а не в полях картки:
+// інакше «об'єднання дублікатів по імені» злило б людину з Facebook з клієнткою-тезкою.
+
+import { prisma } from "@/lib/prisma";
+import { DIRECT_STATE_COMMENT } from "@/lib/lead-sources";
+import { getDirectManager } from "@/lib/direct-masters/store";
+
+/** source у DirectMessage для коментаря на сторінці Facebook. */
+export const FACEBOOK_COMMENT_SOURCE = "facebook_comment";
+
+/** Технічний ключ картки замість ніка Instagram: __fb__<id автора>. */
+export const FACEBOOK_USERNAME_PREFIX = "__fb__";
+const UNKNOWN_AUTHOR_NAME = "Facebook: автор невідомий";
+
+export type FacebookComment = {
+  commentId: string;
+  verb: "add" | "edited" | "remove";
+  text: string;
+  authorId: string;
+  authorName: string;
+  postId: string;
+  parentId: string | null;
+  permalink: string | null;
+  isAd: boolean;
+  receivedAt: Date;
+};
+
+export type FacebookCommentRaw = {
+  kind: "comment";
+  authorName: string | null;
+  authorId: string | null;
+  postId: string | null;
+  parentId: string | null;
+  permalink: string | null;
+  isAd: boolean;
+  removed?: boolean;
+};
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+function str(value: unknown): string {
+  return typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
+}
+
+function eventTime(value: unknown): Date {
+  const n = Number(value);
+  if (Number.isFinite(n) && n > 0) return new Date(n < 1e12 ? n * 1000 : n);
+  const date = typeof value === "string" ? new Date(value) : new Date();
+  return Number.isNaN(date.getTime()) ? new Date() : date;
+}
+
+/** Лише адреси facebook.com: посилання потрапляє в інтерфейс. */
+function safePermalink(value: unknown, postId: string): string | null {
+  const raw = str(value);
+  if (raw) {
+    try {
+      const url = new URL(raw, "https://www.facebook.com");
+      if (url.protocol === "https:" && /(^|\.)facebook\.com$/.test(url.hostname)) return url.toString();
+    } catch {
+      // зламана адреса — нижче збираємо з id допису
+    }
+  }
+  return /^[0-9_]+$/.test(postId) ? `https://www.facebook.com/${postId}` : null;
+}
+
+/** Коментарі з тіла вебхука. Лайки, дописи й події чужих сторінок відкидаємо. */
+export function parseFacebookComments(body: unknown, pageId: string): FacebookComment[] {
+  const root = asRecord(body);
+  if (!root || root.object !== "page" || !Array.isArray(root.entry)) return [];
+  const found: FacebookComment[] = [];
+  for (const entryRaw of root.entry) {
+    const entry = asRecord(entryRaw);
+    if (!entry || str(entry.id) !== pageId || !Array.isArray(entry.changes)) continue;
+    for (const changeRaw of entry.changes) {
+      const change = asRecord(changeRaw);
+      const value = asRecord(change?.value);
+      if (change?.field !== "feed" || !value || value.item !== "comment") continue;
+      const commentId = str(value.comment_id);
+      const verbRaw = str(value.verb);
+      const verb = verbRaw === "edit" ? "edited" : verbRaw === "delete" ? "remove" : verbRaw;
+      if (!commentId || (verb !== "add" && verb !== "edited" && verb !== "remove")) continue;
+      const from = asRecord(value.from);
+      const post = asRecord(value.post);
+      const postId = str(value.post_id) || str(post?.id);
+      const parentId = str(value.parent_id);
+      found.push({
+        commentId,
+        verb,
+        text: str(value.message) || (value.photo ? "📷 Фото" : value.video ? "🎬 Відео" : "(без тексту)"),
+        authorId: str(from?.id),
+        authorName: str(from?.name).slice(0, 200),
+        postId,
+        parentId: parentId && parentId !== postId ? parentId : null,
+        permalink: safePermalink(post?.permalink_url, postId),
+        isAd: Boolean(str(value.ad_id)) || post?.is_published === false,
+        receivedAt: eventTime(value.created_time),
+      });
+    }
+  }
+  return found;
+}
+
+export function parseFacebookCommentRaw(rawData: string | null | undefined): FacebookCommentRaw | null {
+  if (!rawData) return null;
+  try {
+    const parsed = asRecord(JSON.parse(rawData));
+    return parsed?.kind === "comment" ? (parsed as FacebookCommentRaw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isUniqueConflict(error: unknown): boolean {
+  return asRecord(error)?.code === "P2002";
+}
+
+/** Картка автора: стан «коментар», у KPI лідів не йде. Без id автора — одна спільна картка. */
+async function ensureCard(comment: FacebookComment): Promise<{ id: string; lastMessageAt: Date | null }> {
+  const instagramUsername = `${FACEBOOK_USERNAME_PREFIX}${comment.authorId || "unknown"}`;
+  const select = { id: true, lastMessageAt: true } as const;
+  const existing = await prisma.directClient.findUnique({ where: { instagramUsername }, select });
+  if (existing) return existing;
+  const manager = await getDirectManager().catch(() => null);
+  try {
+    return await prisma.directClient.create({
+      data: {
+        id: `direct_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`,
+        instagramUsername,
+        source: "other",
+        state: DIRECT_STATE_COMMENT,
+        includeInNewLeadsKpi: false,
+        firstContactDate: comment.receivedAt,
+        statusId: "lead",
+        masterId: manager?.id ?? null,
+        masterManuallySet: false,
+        lastMessageAt: comment.receivedAt,
+      },
+      select,
+    });
+  } catch (error) {
+    // Два вебхуки одночасно: картку вже створив інший запит.
+    if (!isUniqueConflict(error)) throw error;
+    return prisma.directClient.findUniqueOrThrow({ where: { instagramUsername }, select });
+  }
+}
+
+/** Зберігає одну подію. Повтор від Meta безпечний: id рядка складено з id коментаря. */
+export async function saveFacebookComment(comment: FacebookComment, pageId: string): Promise<string> {
+  // Відповідь самої сторінки: співрозмовника в події немає, як і в коментарях Instagram.
+  if (comment.authorId && comment.authorId === pageId) return "коментар салону — пропущено";
+
+  const id = `fbc_${comment.commentId}`;
+  const existing = await prisma.directMessage.findUnique({ where: { id }, select: { rawData: true } });
+
+  if (comment.verb === "remove") {
+    if (!existing) return "видалено, у нас його не було";
+    const raw = parseFacebookCommentRaw(existing.rawData);
+    await prisma.directMessage.update({
+      where: { id },
+      data: { rawData: JSON.stringify({ ...raw, kind: "comment", removed: true }) },
+    });
+    return "позначено видаленим";
+  }
+  if (existing) {
+    if (comment.verb !== "edited") return "вже було";
+    await prisma.directMessage.update({ where: { id }, data: { text: comment.text.slice(0, 4000) } });
+    return "текст оновлено";
+  }
+
+  const card = await ensureCard(comment);
+  const raw: FacebookCommentRaw = {
+    kind: "comment",
+    authorName: comment.authorName || null,
+    authorId: comment.authorId || null,
+    postId: comment.postId || null,
+    parentId: comment.parentId,
+    permalink: comment.permalink,
+    isAd: comment.isAd,
+  };
+  try {
+    await prisma.directMessage.create({
+      data: {
+        id,
+        clientId: card.id,
+        direction: "incoming",
+        text: comment.text.slice(0, 4000),
+        messageId: comment.commentId,
+        source: FACEBOOK_COMMENT_SOURCE,
+        receivedAt: comment.receivedAt,
+        rawData: JSON.stringify(raw),
+      },
+    });
+  } catch (error) {
+    if (isUniqueConflict(error)) return "вже було";
+    throw error;
+  }
+  if (!card.lastMessageAt || comment.receivedAt > card.lastMessageAt) {
+    await prisma.directClient.update({ where: { id: card.id }, data: { lastMessageAt: comment.receivedAt } });
+  }
+  return "записано в історію";
+}
+
+/** Імена для карток Facebook: з останнього коментаря автора. Без карток Facebook запиту немає. */
+export async function loadFacebookAuthorNames(
+  cards: Array<{ id: string; instagramUsername: string }>,
+): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  const ids = cards.filter((card) => card.instagramUsername.startsWith(FACEBOOK_USERNAME_PREFIX)).map((card) => card.id);
+  if (!ids.length) return names;
+  const rows = await prisma.directMessage.findMany({
+    where: { clientId: { in: ids }, source: FACEBOOK_COMMENT_SOURCE },
+    distinct: ["clientId"],
+    orderBy: [{ clientId: "asc" }, { receivedAt: "desc" }],
+    select: { clientId: true, rawData: true },
+  });
+  for (const id of ids) names.set(id, UNKNOWN_AUTHOR_NAME);
+  for (const row of rows) {
+    const name = parseFacebookCommentRaw(row.rawData)?.authorName;
+    if (name) names.set(row.clientId, name);
+  }
+  return names;
+}

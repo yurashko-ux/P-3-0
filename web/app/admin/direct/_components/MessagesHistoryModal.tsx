@@ -99,20 +99,26 @@ function parseReactionRaw(rawData: string | null | undefined): {
   }
 }
 
-/** Коментар під постом / Reels (source instagram_comment): куди саме написано і посилання. */
-function parseCommentRaw(message: Message): { place: string; permalink: string | null } | null {
-  if (String(message.source || '').toLowerCase() !== 'instagram_comment') return null;
-  let mediaType = '';
-  let permalink: string | null = null;
+/** Коментар під постом / Reels або на сторінці Facebook: підпис, куди саме написано, і посилання. */
+function parseCommentRaw(
+  message: Message,
+): { title: string; place: string; permalink: string | null; removed: boolean } | null {
+  const source = String(message.source || '').toLowerCase();
+  const isFacebook = source === 'facebook_comment';
+  if (source !== 'instagram_comment' && !isFacebook) return null;
+  let parsed: Record<string, unknown> | null = null;
   try {
-    const parsed = message.rawData ? (JSON.parse(message.rawData) as Record<string, unknown>) : null;
-    if (parsed && typeof parsed.mediaType === 'string') mediaType = parsed.mediaType;
-    if (parsed && typeof parsed.permalink === 'string') permalink = parsed.permalink;
+    parsed = message.rawData ? (JSON.parse(message.rawData) as Record<string, unknown>) : null;
   } catch {
     // rawData не JSON — показуємо без посилання
   }
-  const place = mediaType === 'REELS' ? 'Reels' : mediaType === 'STORY' ? 'сторіс' : 'постом';
-  return { place, permalink };
+  const permalink = typeof parsed?.permalink === 'string' ? parsed.permalink : null;
+  if (isFacebook) {
+    const place = parsed?.isAd === true ? 'рекламою' : 'дописом';
+    return { title: 'Коментар Facebook', place, permalink, removed: parsed?.removed === true };
+  }
+  const place = parsed?.mediaType === 'REELS' ? 'Reels' : parsed?.mediaType === 'STORY' ? 'сторіс' : 'постом';
+  return { title: 'Коментар', place, permalink, removed: false };
 }
 
 /** Реакції Meta мають mid повідомлення — чіпляємо емодзі до бульбашки, окремі рядки ховаємо. */
@@ -974,7 +980,11 @@ export function MessagesHistoryModal({
           <div className="flex items-center justify-between mb-4 gap-3">
             <div className="min-w-0 flex-1">
               <h3 className="font-bold text-lg">
-                {channel === 'telegram' ? 'Telegram — історія' : 'Instagram — історія'}
+                {channel === 'telegram'
+                  ? 'Telegram — історія'
+                  : String(client.instagramUsername || '').startsWith('__fb__')
+                    ? 'Facebook — коментарі'
+                    : 'Instagram — історія'}
               </h3>
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <p className="text-sm text-gray-600 min-w-0">
@@ -1165,7 +1175,7 @@ export function MessagesHistoryModal({
                                   ) : null}
                                   {comment ? (
                                     <div className="text-[10px] font-medium mb-0.5 text-amber-700">
-                                      💬 Коментар під{' '}
+                                      💬 {comment.title} під{' '}
                                       {comment.permalink ? (
                                         <a
                                           href={comment.permalink}
@@ -1178,6 +1188,7 @@ export function MessagesHistoryModal({
                                       ) : (
                                         comment.place
                                       )}
+                                      {comment.removed ? ' · видалено у Facebook' : null}
                                     </div>
                                   ) : null}
                                   <div>{message.text}</div>

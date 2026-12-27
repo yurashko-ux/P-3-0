@@ -850,7 +850,7 @@ export function AdminToolsModal({
     }
   };
 
-  // Кількість кнопок: 120. При додаванні нової кнопки завжди додавати її в кінець відповідної категорії та оновлювати цю кількість у коментарі.
+  // Кількість кнопок: 122. При додаванні нової кнопки завжди додавати її в кінець відповідної категорії та оновлювати цю кількість у коментарі.
   const tools = [
     {
       category: "Тести",
@@ -1072,7 +1072,7 @@ export function AdminToolsModal({
             return (
               `Адреса для Meta:\n${data?.callbackUrl || ""}\n\n` +
               `Код перевірки:\n${data?.verifyToken || ""}\n\n` +
-              `Поля: messages, message_echoes, message_reactions, messaging_referral\n` +
+              `Поля: messages, comments, message_echoes, message_reactions, messaging_referral\n` +
               `Сторінка підписана на: ${fields}\n` +
               `Instagram: ${data?.instagramUsername ? `@${data.instagramUsername}` : "—"}\n` +
               `Перевірка підпису: ${data?.signatureCheck ? "увімкнена" : "ще немає INSTAGRAM_APP_SECRET"}`
@@ -2631,6 +2631,29 @@ export function AdminToolsModal({
             }
             return `Токен не бачить сторінку.\n${data.error || "Невідома відповідь Meta."}`;
           },
+        },
+        {
+          icon: "🔎",
+          label: "Перевірити дозволи й підписку на коментарі Facebook",
+          endpoint: "/api/admin/direct/facebook-comments-setup",
+          method: "GET" as const,
+          successMessage: (data: any) =>
+            `Коментарі Facebook: ${(data?.subscribedFields || []).includes("feed") ? "підключено" : "не підключено"}\n` +
+            `Сторінка підписана на: ${(data?.subscribedFields || []).join(", ") || "нічого"}\n` +
+            `Дозволи: ${(data?.granted || []).join(", ") || "Meta не віддала"}\n` +
+            `Бракує: ${data?.missing ? data.missing.join(", ") || "нічого" : "невідомо"}\n\n` +
+            `Адреса для Meta:\n${data?.callbackUrl || ""}\n\nКод перевірки:\n${data?.verifyToken || ""}`,
+        },
+        {
+          icon: "📡",
+          label: "Підключити коментарі Facebook",
+          endpoint: "/api/admin/direct/facebook-comments-setup",
+          method: "POST" as const,
+          confirm:
+            "Підписати сторінку Home of Beauty Lviv на коментарі Facebook?\n\nЦе зміна в Meta. Наявні підписки сторінки зберігаються, нікому нічого не надсилаємо.",
+          successMessage: (data: any) =>
+            `${data?.changed ? "Підключено." : "Уже було підключено."}\n` +
+            `Сторінка підписана на: ${(data?.subscribedFields || []).join(", ")}`,
         },
       ],
     },

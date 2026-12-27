@@ -256,6 +256,31 @@ export async function graphCall(
   return { ok: true, data };
 }
 
+/**
+ * Поля, на які зараз підписано наш застосунок. Помилка — окремо від порожнього списку:
+ * не знаючи поточного стану, підписку змінювати не можна.
+ */
+export async function readSubscribedFields(
+  objectId: string,
+  pageToken: string,
+  userToken: string,
+  graphBase = GRAPH,
+): Promise<{ ok: true; fields: string[] } | GraphFail> {
+  const current = await graphCall(`${objectId}/subscribed_apps`, pageToken, {}, "GET", graphBase);
+  if (graphCallFailed(current)) return current;
+  const apps = Array.isArray(current.data.data)
+    ? (current.data.data as Array<{ id?: string; subscribed_fields?: string[] }>)
+    : [];
+  // До сторінки можуть бути під'єднані й чужі застосунки (ManyChat) — їхні поля не наші.
+  const app = await graphCall("app", userToken, { fields: "id" });
+  const appId = graphCallFailed(app) ? "" : String(app.data.id || "");
+  if (!appId && apps.length > 1) {
+    return { ok: false, message: "Не вдалося визначити наш застосунок серед під'єднаних.", code: null };
+  }
+  const own = appId && apps.some((row) => row.id) ? apps.filter((row) => String(row.id) === appId) : apps;
+  return { ok: true, fields: [...new Set(own.flatMap((row) => row.subscribed_fields || []))] };
+}
+
 export async function loadInstagramPageToken(userToken: string, pageId: string): Promise<
   | { ok: true; pageToken: string; igId: string; igUsername: string }
   | GraphFail
