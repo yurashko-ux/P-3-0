@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth-rbac";
 import { TELEGRAM_ENV, telegramApiUrl } from "@/lib/telegram/env";
 import { isPreviewDeploymentHost } from "@/lib/auth-preview";
+import { reportsWebhookSecret } from "@/lib/reports/ads-replies";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -37,6 +38,7 @@ async function telegramSetWebhook(botToken: string, webhookUrl: string) {
     body: JSON.stringify({
       url: webhookUrl,
       allowed_updates: ["message", "callback_query"],
+      secret_token: reportsWebhookSecret(botToken),
       drop_pending_updates: false,
     }),
   });

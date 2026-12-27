@@ -6,6 +6,7 @@ import { kvWrite } from "@/lib/kv";
 import { handleEncashmentOwnerTelegramCallback } from "@/lib/finance/encashment-confirmation-telegram";
 import { bindDailyReportTelegramChat } from "@/lib/reports/recipients";
 import { deliverDailyReport } from "@/lib/reports/delivery";
+import { adsReplyFromMessage, isTrustedReportsWebhook, saveAdsReply } from "@/lib/reports/ads-replies";
 import {
   consumePendingAccess,
   consumePendingAccessForUser,
@@ -311,6 +312,21 @@ export async function POST(req: NextRequest) {
         startPayload,
       });
       return NextResponse.json({ ok: true, handled: "start", deliveredPending });
+    }
+
+    // Відповідь Миколая на аналіз реклами. Решта звичайних повідомлень, як і раніше, без відповіді.
+    const adsReply = adsReplyFromMessage(update.update_id, update.message);
+    if (adsReply && chatId) {
+      if (!isTrustedReportsWebhook(req.headers.get("x-telegram-bot-api-secret-token"))) {
+        console.warn("[reports-webhook] Відповідь на аналіз не прийнято: webhook без секрету, перереєструйте його");
+        return NextResponse.json({ ok: true, handled: false });
+      }
+      if (await saveAdsReply(adsReply, chatId)) {
+        await sendMessage(chatId, "Прийняв. Відповідь надішлю сюди, у цей чат, зазвичай протягом години (з 9 до 21).", {}, getReportsBotToken()).catch(
+          (error) => console.warn("[reports-webhook] Підтвердження не надіслано:", error),
+        );
+        return NextResponse.json({ ok: true, handled: "ads_reply" });
+      }
     }
 
     return NextResponse.json({ ok: true, handled: false });
