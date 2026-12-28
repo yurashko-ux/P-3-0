@@ -5,9 +5,11 @@ import { downloadWhatsAppMedia } from "@/lib/whatsapp/cloud";
 import { saveBookingRequestFromBot } from "@/lib/whatsapp/booking-requests";
 import { formatDay, logBookingRequest, type BookingRequest, type BookingState } from "@/lib/whatsapp/booking";
 import { offlineSourceForWaId } from "@/lib/lead-sources-offline";
+import { clientLabel, hidePhones } from "@/lib/whatsapp/hide-phone";
 import {
   escapeHtml,
   journalUrl,
+  KRESCO_CHATS_BUTTON,
   logTelegram,
   messageIds,
   relayBot,
@@ -15,13 +17,12 @@ import {
   replyButton,
   startHandoff,
   tg,
-  waChatUrl,
 } from "@/lib/whatsapp/telegram-relay";
 
 type UrlButton = { text: string; url: string } | { text: string; callback_data: string };
 
 const clientLine = (waId: string, name: string | null) =>
-  `👤 ${name ? `<b>${escapeHtml(name)}</b> · ` : ""}+${escapeHtml(waId)}`;
+  `👤 <b>${escapeHtml(clientLabel(waId, name))}</b>`; // без телефону: бот є в майстра
 
 /** Рядок «Джерело» для клієнтів, що прийшли з QR на флаєрі (офлайн-джерело). */
 async function sourceLine(waId: string): Promise<string> {
@@ -108,7 +109,7 @@ export async function notifyAdminsAboutBooking(request: BookingRequest): Promise
     clientLine(request.waId, request.name),
     await sourceLine(request.waId),
     ``,
-    `💇 <b>Послуга:</b> ${escapeHtml(request.service)}`,
+    `💇 <b>Послуга:</b> ${escapeHtml(hidePhones(request.service))}`,
     `🗓 <b>Бажаний час:</b> ${escapeHtml(formatDay(request.day))}, ${request.time}`,
     request.photos.length
       ? `📷 Фото: ${photos.length}${photos.length < request.photos.length ? ` (не вдалося завантажити: ${request.photos.length - photos.length})` : ""}`
@@ -121,13 +122,10 @@ export async function notifyAdminsAboutBooking(request: BookingRequest): Promise
   ]
     .filter((line, i) => !(i === 2 && line === ""))
     .join("\n");
-  const greeting =
-    `Hi${request.name ? ` ${request.name.split(" ")[0]}` : ""}! This is Home of Beauty 💇‍♀️ ` +
-    `About your ${request.service} request for ${formatDay(request.day)}, ${request.time} — `;
   const buttons: UrlButton[] = [
-    ...(relayBot().replies ? [replyButton(request.waId)] : []),
+    ...(relayBot().replies ? [replyButton()] : []),
     { text: `📅 Журнал на ${request.day.slice(8, 10)}.${request.day.slice(5, 7)}`, url: journalUrl(request.day) },
-    { text: "✍️ Написати з WhatsApp салону", url: waChatUrl(request.waId, greeting) },
+    KRESCO_CHATS_BUTTON,
   ];
   await startHandoff(request.waId, request.name, request.id);
   const result = await sendToAdmins(request.waId, text, photos, `Фото до заявки #${request.id}`, buttons);
@@ -140,7 +138,7 @@ export async function notifyAdminsAboutCall(waId: string, name: string | null, s
     `🙋 <b>Клієнт у WhatsApp кличе адміністратора</b>`,
     clientLine(waId, name),
     await sourceLine(waId),
-    state?.service ? `💇 Цікавиться: ${escapeHtml(state.service)}` : "",
+    state?.service ? `💇 Цікавиться: ${escapeHtml(hidePhones(state.service))}` : "",
     state?.day ? `🗓 Обирав: ${escapeHtml(formatDay(state.day))}${state.time ? `, ${state.time}` : ""}` : "",
     relayBot().replies ? `\n↩️ Відповісти з Telegram: кнопка нижче або Reply на це повідомлення.` : "",
   ]
@@ -148,9 +146,9 @@ export async function notifyAdminsAboutCall(waId: string, name: string | null, s
     .join("\n");
   await startHandoff(waId, name, null);
   const result = await sendToAdmins(waId, text, [], "", [
-    ...(relayBot().replies ? [replyButton(waId)] : []),
+    ...(relayBot().replies ? [replyButton()] : []),
     ...(state?.day ? [{ text: `📅 Журнал на ${state.day.slice(8, 10)}.${state.day.slice(5, 7)}`, url: journalUrl(state.day) }] : []),
-    { text: "✍️ Написати з WhatsApp салону", url: waChatUrl(waId) },
+    KRESCO_CHATS_BUTTON,
   ]);
   await logBookingRequest({ kind: "admin-call", waId, name, telegram: result });
 }

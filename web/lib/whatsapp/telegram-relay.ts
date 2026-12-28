@@ -5,7 +5,8 @@
 // Як це працює:
 //  • заявка/виклик адміна → «жива розмова» (handoff) на 3 доби: бот не відповідає сам, а пересилає повідомлення клієнта в Telegram;
 //  • адмін робить Reply на повідомлення клієнта в Telegram → текст іде клієнту в WhatsApp (з перекладом, якщо адмін пише українською);
-//  • якщо минуло 24 год від останнього повідомлення клієнта — Meta не дозволяє вільний текст: даємо адміну посилання на WhatsApp салону.
+//  • якщо минуло 24 год від останнього повідомлення клієнта — Meta не дозволяє вільний текст: даємо адміну посилання на «Переписки» в Kresco;
+//  • телефонів клієнтів бот не показує ніде (ним користується майстер) — див. lib/whatsapp/hide-phone.ts.
 // Усі вихідні повідомлення Telegram і WhatsApp логуються в KV.
 
 import { createHash } from "crypto";
@@ -13,9 +14,9 @@ import { TELEGRAM_ENV } from "@/lib/telegram/env";
 import { kvRead, kvWrite } from "@/lib/kv";
 import { downloadWhatsAppMedia, sendWhatsAppText } from "@/lib/whatsapp/cloud";
 import { hasCyrillic, translateForAdmin, translateForClient, translationEnabled } from "@/lib/whatsapp/translate";
+import { clientLabel, hidePhones } from "@/lib/whatsapp/hide-phone";
 import { markWhatsAppSender, whatsappWindowOpen } from "@/lib/whatsapp/messages-store";
 
-export const SALON_WHATSAPP = "380930007800"; // +380 93 000 7800 — WhatsApp Business салону (Direct-менеджер)
 const HANDOFF_PREFIX = "whatsapp:handoff:";
 const HANDOFF_TTL_MS = 3 * 24 * 60 * 60 * 1000;
 const WINDOW_MS = 24 * 60 * 60 * 1000 - 5 * 60 * 1000; // запас 5 хв до закриття 24-годинного вікна
@@ -78,8 +79,8 @@ export async function logTelegram(entry: Record<string, unknown>): Promise<void>
 // ---------- Посилання ----------
 
 export const journalUrl = (ymd: string) => `https://p-3-0.vercel.app/admin/journal?day=${ymd}`;
-export const waChatUrl = (waId: string, text?: string) =>
-  `https://wa.me/${waId}${text ? `?text=${encodeURIComponent(text)}` : ""}`;
+/** Переписки в Kresco (потрібен вхід): номер клієнта і WhatsApp салону — там, а не в боті. */
+export const KRESCO_CHATS_BUTTON = { text: "💻 Відкрити «Переписки» в Kresco", url: "https://p-3-0.vercel.app/admin/direct/messages" };
 
 // ---------- «Жива розмова» ----------
 
@@ -169,7 +170,7 @@ async function waIdForTgMessage(chatId: number, messageId: number): Promise<stri
 // ---------- Клієнт → адміни ----------
 
 const header = (h: Handoff) =>
-  `💬 <b>${escapeHtml(h.name || "Клієнт")}</b> · +${escapeHtml(h.waId)}${h.requestId ? ` · #${escapeHtml(h.requestId)}` : ""}`;
+  `💬 <b>${escapeHtml(clientLabel(h.waId, h.name))}</b>${h.requestId ? ` · #${escapeHtml(h.requestId)}` : ""}`;
 
 export type ClientMessage = { text: string; imageId?: string | null; caption?: string | null; type?: string };
 
@@ -191,8 +192,8 @@ export async function forwardClientMessage(handoff: Handoff, msg: ClientMessage)
 
   const body = [
     header(handoff),
-    original ? escapeHtml(original) : msg.imageId ? "📷 Фото" : escapeHtml(msg.text || `[${msg.type ?? "повідомлення"}]`),
-    translation ? `\n🌐 <i>${escapeHtml(translation)}</i>` : "",
+    original ? escapeHtml(hidePhones(original)) : msg.imageId ? "📷 Фото" : escapeHtml(hidePhones(msg.text) || `[${msg.type ?? "повідомлення"}]`),
+    translation ? `\n🌐 <i>${escapeHtml(hidePhones(translation))}</i>` : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -207,7 +208,7 @@ export async function forwardClientMessage(handoff: Handoff, msg: ClientMessage)
         fd.append("caption", body.slice(0, 1000));
         fd.append("parse_mode", "HTML");
         fd.append("photo", new Blob([photo.data], { type: photo.mime }), "photo.jpg");
-        fd.append("reply_markup", JSON.stringify({ inline_keyboard: [[replyButton(handoff.waId)]] }));
+        fd.append("reply_markup", JSON.stringify({ inline_keyboard: [[replyButton()]] }));
         result = await tg(token, "sendPhoto", fd);
       } else {
         result = await tg(token, "sendMessage", {
@@ -215,7 +216,7 @@ export async function forwardClientMessage(handoff: Handoff, msg: ClientMessage)
           text: body,
           parse_mode: "HTML",
           disable_web_page_preview: true,
-          reply_markup: { inline_keyboard: [[replyButton(handoff.waId)]] },
+          reply_markup: { inline_keyboard: [[replyButton()]] },
         });
       }
       await rememberTgMessages(chatId, messageIds(result), handoff.waId);
@@ -246,11 +247,9 @@ async function say(token: string, chatId: number, text: string, replyTo?: number
   }
 }
 
-const salonButton = (waId: string) => ({ text: "✍️ Написати з WhatsApp салону", url: waChatUrl(waId) });
-
 /** Кнопка «Відповісти з Telegram»: бот відкриває поле відповіді (ForceReply), текст іде клієнту як звичайний Reply. */
 export const REPLY_CALLBACK_PREFIX = "reply:";
-export const replyButton = (waId: string) => ({ text: "↩️ Відповісти з Telegram", callback_data: `${REPLY_CALLBACK_PREFIX}${waId}` });
+export const replyButton = () => ({ text: "↩️ Відповісти з Telegram", callback_data: REPLY_CALLBACK_PREFIX });
 
 type TgCallback = {
   id: string;
@@ -277,9 +276,12 @@ export async function handleAdminCallback(cb: TgCallback): Promise<void> {
     await answer("Чат не підключено");
     return;
   }
-  const waId = data.slice(REPLY_CALLBACK_PREFIX.length).replace(/\D/g, "");
+  // Клієнта знаходимо за повідомленням із кнопкою; номер у самій кнопці — лише в старих повідомленнях
+  const waId =
+    data.slice(REPLY_CALLBACK_PREFIX.length).replace(/\D/g, "") || (await waIdForTgMessage(chatId, cb.message!.message_id));
   if (!waId) {
-    await answer();
+    console.warn("[whatsapp/relay] Не знайдено клієнта для кнопки", { chatId, messageId: cb.message!.message_id });
+    await answer("Не знайшов клієнта для цього повідомлення. Відкрийте «Переписки» в Kresco.");
     return;
   }
   await answer();
@@ -288,7 +290,7 @@ export async function handleAdminCallback(cb: TgCallback): Promise<void> {
     const result = await tg(token, "sendMessage", {
       chat_id: chatId,
       text:
-        `✍️ Відповідь клієнту <b>${escapeHtml(handoff?.name || "Клієнт")}</b> · +${escapeHtml(waId)}\n` +
+        `✍️ Відповідь клієнту <b>${escapeHtml(clientLabel(waId, handoff?.name))}</b>\n` +
         `Напишіть текст — він піде клієнту у WhatsApp` +
         (translationEnabled() ? ` (українську перекладемо мовою клієнта).` : `.`),
       parse_mode: "HTML",
@@ -350,7 +352,7 @@ export async function handleAdminTelegramMessage(message: TgIncoming): Promise<v
     return;
   }
   if (!text || message.photo) {
-    await say(token, chatId, "Поки що з Telegram можна надсилати лише текст. Фото надішліть з WhatsApp салону.", message.message_id, [salonButton(waId)]);
+    await say(token, chatId, "Поки що з Telegram можна надсилати лише текст. Фото надішліть з WhatsApp салону (клієнт — у «Переписках» Kresco).", message.message_id, [KRESCO_CHATS_BUTTON]);
     return;
   }
 
@@ -361,9 +363,9 @@ export async function handleAdminTelegramMessage(message: TgIncoming): Promise<v
     await say(
       token,
       chatId,
-      "⏰ Минуло понад 24 години від останнього повідомлення клієнта — WhatsApp не дозволяє писати з номера бота, доки клієнт не напише знову.\nНапишіть клієнту з WhatsApp салону:",
+      "⏰ Минуло понад 24 години від останнього повідомлення клієнта — WhatsApp не дозволяє писати з номера бота, доки клієнт не напише знову.\nНапишіть клієнту з WhatsApp салону, контакт — у «Переписках» Kresco:",
       message.message_id,
-      [salonButton(waId)],
+      [KRESCO_CHATS_BUTTON],
     );
     return;
   }
@@ -372,7 +374,7 @@ export async function handleAdminTelegramMessage(message: TgIncoming): Promise<v
   const outgoing = translated || text;
   const result = await sendWhatsAppText(waId, outgoing);
   if (result.ok === false) {
-    await say(token, chatId, `❌ Не вдалося надіслати: ${escapeHtml(result.error)}`, message.message_id, [salonButton(waId)]);
+    await say(token, chatId, `❌ Не вдалося надіслати: ${escapeHtml(hidePhones(result.error))}`, message.message_id, [KRESCO_CHATS_BUTTON]);
     return;
   }
   await markWhatsAppSender(result.messageId, `telegram:${message.from?.first_name || message.from?.username || chatId}`);
@@ -396,7 +398,7 @@ export async function handleAdminTelegramMessage(message: TgIncoming): Promise<v
   // Відповідь адміна в інших чатах адмінів — щоб усі бачили, що клієнту вже відповіли
   for (const other of chatIds.filter((id) => id !== chatId)) {
     const who = message.from?.first_name || message.from?.username || "Адмін";
-    await say(token, other, `${header(handoff ?? { waId, name: null, requestId: null } as Handoff)}\n↪️ <b>${escapeHtml(who)}</b> відповів(ла): ${escapeHtml(outgoing)}`);
+    await say(token, other, `${header(handoff ?? { waId, name: null, requestId: null } as Handoff)}\n↪️ <b>${escapeHtml(who)}</b> відповів(ла): ${escapeHtml(hidePhones(outgoing))}`);
   }
 }
 
@@ -413,10 +415,10 @@ export async function notifyRelayFailure(wamid: string, waId: string | null, err
       token,
       chatId,
       windowClosed
-        ? "⏰ Клієнт не отримав повідомлення: минуло понад 24 години від його останнього повідомлення. Напишіть з WhatsApp салону:"
-        : `❌ Клієнт не отримав повідомлення: ${escapeHtml(error || "помилка WhatsApp")}`,
+        ? "⏰ Клієнт не отримав повідомлення: минуло понад 24 години від його останнього повідомлення. Напишіть з WhatsApp салону, контакт — у «Переписках» Kresco:"
+        : `❌ Клієнт не отримав повідомлення: ${escapeHtml(hidePhones(error || "помилка WhatsApp"))}`,
       replyTo,
-      waId ? [salonButton(waId)] : undefined,
+      waId ? [KRESCO_CHATS_BUTTON] : undefined,
     );
   } catch (e) {
     console.error("[whatsapp/relay] Не вдалося повідомити про недоставлене", e instanceof Error ? e.message : e);
@@ -462,10 +464,10 @@ export async function sendKrescoReply(waId: string, text: string, actor: string)
     try {
       const sent = await tg(token, "sendMessage", {
         chat_id: chatId,
-        text: `${header(handoff ?? ({ waId, name: null, requestId: null } as Handoff))}\n💻 <b>${escapeHtml(actor)}</b> (Kresco) відповів(ла): ${escapeHtml(outgoing)}`,
+        text: `${header(handoff ?? ({ waId, name: null, requestId: null } as Handoff))}\n💻 <b>${escapeHtml(actor)}</b> (Kresco) відповів(ла): ${escapeHtml(hidePhones(outgoing))}`,
         parse_mode: "HTML",
         disable_web_page_preview: true,
-        reply_markup: { inline_keyboard: [[replyButton(waId)]] },
+        reply_markup: { inline_keyboard: [[replyButton()]] },
       });
       await rememberTgMessages(chatId, messageIds(sent), waId);
       await logTelegram({ kind: "kresco-reply-copy", chatId, waId, text: outgoing.slice(0, 500) });
