@@ -2628,3 +2628,32 @@ model McpAuditLog {
   @@index([keyId, createdAt])
   @@map("mcp_audit_logs")
 }
+
+/// Денна статистика реклами по оголошеннях (Meta, далі Google). Наповнює cron sync-ads-stats, лише читання з кабінетів.
+/// Ключ — оголошення за день: DirectClient.leadAdId = adId дає ціну ліда по кожному відео.
+model AdDailyStat {
+  id               String   @id @default(uuid())
+  /// meta | google
+  platform         String
+  accountId        String
+  /// YYYY-MM-DD у часовому поясі рекламного кабінету
+  day              String
+  campaignId       String
+  campaignName     String
+  adId             String
+  adName           String
+  currency         String
+  spend            Decimal  @db.Decimal(12, 2)
+  impressions      Int      @default(0)
+  reach            Int      @default(0)
+  linkClicks       Int      @default(0)
+  /// Розпочаті розмови в додатку (Instagram, Messenger, WhatsApp)
+  conversations    Int      @default(0)
+  landingPageViews Int      @default(0)
+  syncedAt         DateTime @default(now())
+
+  @@unique([platform, accountId, day, adId])
+  @@index([day])
+  @@index([adId])
+  @@map("ad_daily_stats")
+}
