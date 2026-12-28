@@ -88,6 +88,10 @@
       "schedule": "30 5 * * *"
     },
     {
+      "path": "/api/cron/ads-report",
+      "schedule": "1 6,7,8 * * *"
+    },
+    {
       "path": "/api/cron/reports-daily",
       "schedule": "*/5 * * * *"
     },

@@ -3,23 +3,28 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { getAuthContext } from "@/lib/auth-rbac";
+import { buildAdsReport } from "@/lib/ads/report";
 import { listPendingAdsReplies, markAdsRepliesHandled } from "@/lib/reports/ads-replies";
 import { parseAdsAnalysisText, sendAdsAnalysis } from "@/lib/reports/ads-analysis";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+export const maxDuration = 300;
 
 async function isAllowed(req: NextRequest): Promise<boolean> {
   const auth = await getAuthContext(req);
   return Boolean(auth && (auth.type === "superadmin" || auth.permissions.debugSection === "edit"));
 }
 
-/** Нові відповіді Миколая з Telegram, на які ще не відповіли. */
+/** Нові відповіді Миколая з Telegram, на які ще не відповіли. ?preview=1 — текст автоматичного звіту без відправки. */
 export async function GET(req: NextRequest) {
   if (!(await isAllowed(req))) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
   try {
+    if (req.nextUrl.searchParams.get("preview") === "1") {
+      return NextResponse.json({ ok: true, text: await buildAdsReport() });
+    }
     return NextResponse.json({ ok: true, replies: await listPendingAdsReplies() });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

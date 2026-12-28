@@ -3,7 +3,7 @@
 // Вручну: ?days=30 — довше вікно (до 90), ?dry=1 — показати цифри без запису в БД.
 
 import { NextRequest, NextResponse } from "next/server";
-import { timingSafeEqual } from "crypto";
+import { hasCronSecret } from "@/lib/ads/cron-auth";
 import { ADS_SYNC_DEFAULT_DAYS, ADS_SYNC_MAX_DAYS, syncMetaAds } from "@/lib/ads/sync";
 import { getPreviousKyivDay } from "@/lib/direct-stats-config";
 
@@ -11,17 +11,8 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-/** Лише секрет: Vercel сам додає його до запусків cron. Заголовку x-vercel-cron не довіряємо. */
-function isAuthorized(req: NextRequest): boolean {
-  const secret = (process.env.CRON_SECRET || "").trim();
-  if (!secret) return false;
-  const expected = Buffer.from(`Bearer ${secret}`);
-  const actual = Buffer.from(req.headers.get("authorization") || "");
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
-}
-
 export async function GET(req: NextRequest) {
-  if (!isAuthorized(req)) {
+  if (!hasCronSecret(req)) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
   const daysParam = req.nextUrl.searchParams.get("days");
