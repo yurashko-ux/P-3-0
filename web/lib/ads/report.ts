@@ -2,6 +2,7 @@
 
 import { loadAdsReportData, type AdsReportData, type Money, type WindowFigures } from "@/lib/ads/report-data";
 import { askAdsInsights, type AdsInsights } from "@/lib/ads/report-insights";
+import { META_AD_ACCOUNTS, fetchMetaCampaignActivity, metaAdsToken } from "@/lib/ads/meta-insights";
 import { syncMetaAds } from "@/lib/ads/sync";
 import { getPreviousKyivDay, getTodayKyiv } from "@/lib/direct-stats-config";
 import { kvRead, kvWrite } from "@/lib/kv";
@@ -78,7 +79,7 @@ export function formatAdsReport(data: AdsReportData, insights: AdsInsights | nul
         ? before?.campaigns.find((b) => b.campaign === c.campaign && b.video === c.video)?.costPerConversation
         : null;
       out.push(
-        `• ${campaignName(c.campaign)}, «${c.video}»: ${talks(c, account.currency)}${old ? ` (було ${cash(old, account.currency)})` : ""}`,
+        `• ${campaignName(c.campaign)}, «${c.video}»${c.running === false ? " [вимкнена]" : ""}: ${talks(c, account.currency)}${old ? ` (було ${cash(old, account.currency)})` : ""}`,
       );
     }
   }
@@ -134,7 +135,15 @@ export async function buildAdsReport(day = getPreviousKyivDay()): Promise<string
     console.error("[ads/report] Оновлення Meta:", err instanceof Error ? err.message : err);
     notes.push("Не вдалося оновити цифри Meta: вони можуть бути неповні.");
   }
-  const data = await loadAdsReportData(day);
+  const activity = new Map<string, boolean>();
+  try {
+    const maps = await Promise.all(META_AD_ACCOUNTS.map((a) => fetchMetaCampaignActivity(a.id, metaAdsToken())));
+    for (const map of maps) for (const [id, on] of map) activity.set(id, on);
+  } catch (err) {
+    console.error("[ads/report] Стан кампаній:", err instanceof Error ? err.message : err);
+    notes.push("Не вдалося прочитати, які кампанії зараз увімкнені.");
+  }
+  const data = await loadAdsReportData(day, activity);
   return formatAdsReport(data, await askAdsInsights(data, notes), notes);
 }
 

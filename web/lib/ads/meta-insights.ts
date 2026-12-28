@@ -76,6 +76,20 @@ export function parseInsightRow(accountId: string, raw: unknown): AdDayRow | nul
   };
 }
 
+/** Які кампанії зараз показуються: id → true/false. Без цього легко порадити вимкнути вже вимкнене. */
+export async function fetchMetaCampaignActivity(accountId: string, token: string): Promise<Map<string, boolean>> {
+  const result = await graphCall(
+    `act_${accountId}/campaigns`,
+    token,
+    { fields: "id,effective_status", limit: String(PAGE_LIMIT) },
+    "GET",
+    adsGraphBase(),
+  );
+  if (graphCallFailed(result)) throw new Error(`Meta ${accountId}, стан кампаній: ${result.message}`);
+  const rows = Array.isArray(result.data.data) ? (result.data.data as Array<Record<string, unknown>>) : [];
+  return new Map(rows.map((r) => [String(r.id), r.effective_status === "ACTIVE"]));
+}
+
 /** Кидає помилку, якщо Meta не відповіла повністю: часткові цифри гірші за чесний збій. */
 export async function fetchMetaAdDays(
   accountId: string,

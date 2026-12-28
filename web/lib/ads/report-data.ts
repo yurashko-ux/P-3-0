@@ -13,7 +13,8 @@ const SPAM_SOURCE = "src_mvzmtm9f";
 const NEW_CLIENT_DAYS = 60;
 
 export type Money = { spend: number; conversations: number; costPerConversation: number | null; impressions: number };
-export type CampaignFigures = Money & { campaign: string; video: string };
+/** running: чи показується зараз; null — стан не прочитано. */
+export type CampaignFigures = Money & { campaign: string; video: string; running: boolean | null };
 export type SourceFigures = {
   source: string;
   leads: number;
@@ -49,6 +50,7 @@ export type AdsReportData = {
 type AdRow = {
   accountId: string;
   day: string;
+  campaignId: string;
   campaignName: string;
   adName: string;
   currency: string;
@@ -95,6 +97,7 @@ export function buildWindow(
   leads: LeadRow[],
   events: EventRow[],
   sourceNames: Map<string, string>,
+  activity: Map<string, boolean>,
 ): WindowFigures {
   const inside = (day: string) => day >= from && day <= to;
   const adRows = ads.filter((r) => inside(r.day));
@@ -102,11 +105,16 @@ export function buildWindow(
     const rows = adRows.filter((r) => r.accountId === id);
     const groups = new Map<string, AdRow[]>();
     for (const r of rows) {
-      const key = JSON.stringify([r.campaignName, r.adName]);
+      const key = JSON.stringify([r.campaignId, r.adName]);
       groups.set(key, [...(groups.get(key) ?? []), r]);
     }
     const campaigns = [...groups.values()]
-      .map((g) => ({ campaign: g[0].campaignName, video: g[0].adName, ...money(g) }))
+      .map((g) => ({
+        campaign: g[0].campaignName,
+        video: g[0].adName,
+        running: activity.get(g[0].campaignId) ?? null,
+        ...money(g),
+      }))
       .filter((c) => c.spend > 0 || c.conversations > 0)
       .sort((a, b) => (a.costPerConversation ?? Infinity) - (b.costPerConversation ?? Infinity) || b.spend - a.spend);
     return { id, label, currency: rows[0]?.currency ?? null, ...money(rows), campaigns };
@@ -150,7 +158,10 @@ export function buildWindow(
 }
 
 /** day — останній завершений день (вчора). Понеділковий звіт (day = неділя) — тижневий. */
-export async function loadAdsReportData(day: string): Promise<AdsReportData> {
+export async function loadAdsReportData(
+  day: string,
+  activity: Map<string, boolean> = new Map(),
+): Promise<AdsReportData> {
   const weekFrom = shiftDay(day, -6);
   const previousFrom = shiftDay(day, -13);
   const range = { gte: getKyivDayUtcBounds(previousFrom).startUtc, lt: getKyivDayUtcBounds(day).endUtc };
@@ -159,7 +170,7 @@ export async function loadAdsReportData(day: string): Promise<AdsReportData> {
     prisma.adDailyStat.findMany({
       where: { platform: "meta", day: { gte: previousFrom, lte: day } },
       select: {
-        accountId: true, day: true, campaignName: true, adName: true,
+        accountId: true, day: true, campaignId: true, campaignName: true, adName: true,
         currency: true, spend: true, impressions: true, conversations: true,
       },
     }),
@@ -213,7 +224,7 @@ export async function loadAdsReportData(day: string): Promise<AdsReportData> {
     paidUah: c.paidServiceTotalCost ?? 0,
     isNew: c.firstContactDate.getTime() >= range.lt.getTime() - NEW_CLIENT_DAYS * 86_400_000,
   }));
-  const window = (from: string, to: string) => buildWindow(from, to, ads, leads, events, names);
+  const window = (from: string, to: string) => buildWindow(from, to, ads, leads, events, names, activity);
   return {
     day,
     weekly: new Date(`${day}T00:00:00Z`).getUTCDay() === 0,
