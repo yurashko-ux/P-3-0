@@ -1,6 +1,7 @@
 // Цифри щоденного звіту про рекламу. Усе рахує код: модель отримує готові підсумки без імен, телефонів і переписок.
 // Запити до БД: 5 читань за звіт (реклама, джерела, ліди, їхні повідомлення, записи).
 
+import { readGoogleSnapshot, type GoogleSnapshot } from "@/lib/ads/google-ingest";
 import { shiftDay } from "@/lib/ads/sync";
 import { META_AD_ACCOUNTS } from "@/lib/ads/meta-insights";
 import { clientCountsTowardNewLeadsKpi, getKyivDayUtcBounds, toKyivDay } from "@/lib/direct-stats-config";
@@ -45,9 +46,26 @@ export type AdsReportData = {
   week: WindowFigures;
   previousWeek: WindowFigures;
   noReplyLeads: Array<{ source: string; at: string }>;
+  /** null — скрипт Google Ads ще жодного разу не надсилав цифр. */
+  google: GoogleFigures | null;
+};
+
+/** conversions — натискання WhatsApp на сайті (конверсії Google Ads). */
+export type GoogleTotals = { spend: number; clicks: number; costPerClick: number | null; impressions: number; conversions: number };
+export type GoogleFigures = {
+  currency: string | null;
+  receivedAt: string;
+  /** Скрипт не надсилав цифр понад добу: дані за вчора неповні. */
+  stale: boolean;
+  campaigns: GoogleSnapshot["campaigns"];
+  yesterday: GoogleTotals;
+  week: GoogleTotals;
+  previousWeek: GoogleTotals;
+  searchTerms: GoogleSnapshot["searchTerms"];
 };
 
 type AdRow = {
+  platform: string;
   accountId: string;
   day: string;
   campaignId: string;
@@ -56,6 +74,7 @@ type AdRow = {
   currency: string;
   spend: { toString(): string };
   impressions: number;
+  linkClicks: number;
   conversations: number;
 };
 type LeadRow = { source: string; day: string; ownText: boolean; replied: boolean };
@@ -100,7 +119,7 @@ export function buildWindow(
   activity: Map<string, boolean>,
 ): WindowFigures {
   const inside = (day: string) => day >= from && day <= to;
-  const adRows = ads.filter((r) => inside(r.day));
+  const adRows = ads.filter((r) => r.platform === "meta" && inside(r.day));
   const accounts = META_AD_ACCOUNTS.map(({ id, label }) => {
     const rows = adRows.filter((r) => r.accountId === id);
     const groups = new Map<string, AdRow[]>();
@@ -157,6 +176,19 @@ export function buildWindow(
   };
 }
 
+function googleTotals(ads: AdRow[], from: string, to: string): GoogleTotals {
+  const rows = ads.filter((r) => r.platform === "google" && r.day >= from && r.day <= to);
+  const total = rows.reduce((sum, r) => sum + cents(r.spend), 0);
+  const clicks = rows.reduce((sum, r) => sum + r.linkClicks, 0);
+  return {
+    spend: total / 100,
+    clicks,
+    costPerClick: ratio(total, clicks),
+    impressions: rows.reduce((sum, r) => sum + r.impressions, 0),
+    conversions: rows.reduce((sum, r) => sum + r.conversations, 0),
+  };
+}
+
 /** day — останній завершений день (вчора). Понеділковий звіт (day = неділя) — тижневий. */
 export async function loadAdsReportData(
   day: string,
@@ -166,12 +198,12 @@ export async function loadAdsReportData(
   const previousFrom = shiftDay(day, -13);
   const range = { gte: getKyivDayUtcBounds(previousFrom).startUtc, lt: getKyivDayUtcBounds(day).endUtc };
 
-  const [ads, sources, clients, eventRows] = await Promise.all([
+  const [ads, sources, clients, eventRows, google] = await Promise.all([
     prisma.adDailyStat.findMany({
-      where: { platform: "meta", day: { gte: previousFrom, lte: day } },
+      where: { day: { gte: previousFrom, lte: day } },
       select: {
-        accountId: true, day: true, campaignId: true, campaignName: true, adName: true,
-        currency: true, spend: true, impressions: true, conversations: true,
+        platform: true, accountId: true, day: true, campaignId: true, campaignName: true, adName: true,
+        currency: true, spend: true, impressions: true, linkClicks: true, conversations: true,
       },
     }),
     prisma.leadSource.findMany({ select: { code: true, name: true } }),
@@ -192,6 +224,7 @@ export async function loadAdsReportData(
         paidServiceRecordCreatedAt: true, paidServiceTotalCost: true,
       },
     }),
+    readGoogleSnapshot(),
   ]);
 
   const kpiClients = clients.filter(clientCountsTowardNewLeadsKpi);
@@ -240,5 +273,15 @@ export async function loadAdsReportData(
           timeZone: "Europe/Kyiv", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
         }).format(l.at),
       })),
+    google: google && {
+      currency: google.currency,
+      receivedAt: google.receivedAt,
+      stale: toKyivDay(google.receivedAt) <= day,
+      campaigns: google.campaigns,
+      yesterday: googleTotals(ads, day, day),
+      week: googleTotals(ads, weekFrom, day),
+      previousWeek: googleTotals(ads, previousFrom, shiftDay(weekFrom, -1)),
+      searchTerms: google.searchTerms,
+    },
   };
 }

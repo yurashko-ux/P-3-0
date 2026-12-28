@@ -65,6 +65,20 @@ export function shiftDay(day: string, delta: number): string {
   return new Date(Date.parse(`${day}T00:00:00Z`) + delta * 86_400_000).toISOString().slice(0, 10);
 }
 
+/** Дописує нове й замінює змінене. Запити: 1 findMany + (лише за змін) транзакція з двох записів. */
+export async function saveAdRows(platform: "meta" | "google", rows: AdDayRow[], since: string, until: string) {
+  if (rows.length === 0) return { created: 0, updated: 0 };
+  const stored = await prisma.adDailyStat.findMany({ where: { platform, day: { gte: since, lte: until } } });
+  const { create, replaceIds } = diffAdRows(rows, stored);
+  if (create.length > 0) {
+    await prisma.$transaction([
+      prisma.adDailyStat.deleteMany({ where: { id: { in: replaceIds } } }),
+      prisma.adDailyStat.createMany({ data: create.map((r) => ({ id: randomUUID(), ...r })) }),
+    ]);
+  }
+  return { created: create.length - replaceIds.length, updated: replaceIds.length };
+}
+
 export async function syncMetaAds(params: { until: string; days: number; dryRun?: boolean }) {
   const token = metaAdsToken();
   if (!token) throw new Error("Немає META_ADS_TOKEN: додайте токен системного користувача Meta на Vercel.");
@@ -93,22 +107,6 @@ export async function syncMetaAds(params: { until: string; days: number; dryRun?
     }),
   );
 
-  let created = 0;
-  let updated = 0;
-  if (fetched.length > 0 && !dryRun) {
-    const stored = await prisma.adDailyStat.findMany({
-      where: { platform: "meta", day: { gte: since, lte: until } },
-    });
-    const { create, replaceIds } = diffAdRows(fetched, stored);
-    if (create.length > 0) {
-      await prisma.$transaction([
-        prisma.adDailyStat.deleteMany({ where: { id: { in: replaceIds } } }),
-        prisma.adDailyStat.createMany({ data: create.map((r) => ({ id: randomUUID(), ...r })) }),
-      ]);
-    }
-    updated = replaceIds.length;
-    created = create.length - replaceIds.length;
-  }
-
+  const { created, updated } = dryRun ? { created: 0, updated: 0 } : await saveAdRows("meta", fetched, since, until);
   return { ok: accounts.every((a) => a.ok), since, until, dryRun, created, updated, accounts };
 }

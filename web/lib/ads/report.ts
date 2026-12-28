@@ -1,6 +1,6 @@
 // Щоденний звіт про рекламу Миколаю в Telegram о 9:01 (Київ). Цифри пише код, висновки — Claude.
 
-import { loadAdsReportData, type AdsReportData, type Money, type WindowFigures } from "@/lib/ads/report-data";
+import { loadAdsReportData, type AdsReportData, type GoogleTotals, type Money, type WindowFigures } from "@/lib/ads/report-data";
 import { askAdsInsights, type AdsInsights } from "@/lib/ads/report-insights";
 import { META_AD_ACCOUNTS, fetchMetaCampaignActivity, metaAdsToken } from "@/lib/ads/meta-insights";
 import { syncMetaAds } from "@/lib/ads/sync";
@@ -53,6 +53,34 @@ function leadsLines(current: WindowFigures, previous: WindowFigures | null): str
   });
 }
 
+const GOOGLE_STATUS: Record<string, string> = { ENABLED: "увімкнена", PAUSED: "на паузі" };
+
+function googleTotalsLine(t: GoogleTotals, currency: string | null): string {
+  const click = t.costPerClick === null ? "" : ` по ${cash(t.costPerClick, currency)}`;
+  return `${cash(t.spend, currency)}, показів: ${num(t.impressions, 0)}, ${plural(t.clicks, "клік", "кліки", "кліків")}${click}, натискань WhatsApp: ${t.conversions}`;
+}
+
+function googleLines({ google, weekly }: AdsReportData): string[] {
+  if (!google) return ["Ще не під'єднано до Kresco, цифр немає."];
+  const lines = google.campaigns.map(
+    (c) =>
+      `${c.name}: ${GOOGLE_STATUS[c.status] ?? c.status}${c.dailyBudget === null ? "" : `, ${cash(c.dailyBudget, google.currency)} на день`}`,
+  );
+  if (google.stale) lines.push(`⚠️ Скрипт давно не надсилав цифр, востаннє ${shortDay(google.receivedAt.slice(0, 10))}.`);
+  lines.push(`Учора: ${googleTotalsLine(google.yesterday, google.currency)}`);
+  lines.push(`7 днів: ${googleTotalsLine(google.week, google.currency)}`);
+  if (weekly) lines.push(`Попередні 7 днів: ${googleTotalsLine(google.previousWeek, google.currency)}`);
+  if (weekly && google.searchTerms.length) {
+    lines.push("Що шукали:");
+    lines.push(
+      ...google.searchTerms
+        .slice(0, 7)
+        .map((t) => `• ${t.term}: показів ${t.impressions}, кліків ${t.clicks}, ${cash(t.spend, google.currency)}`),
+    );
+  }
+  return lines;
+}
+
 export function formatAdsReport(data: AdsReportData, insights: AdsInsights | null, notes: string[]): string {
   const { yesterday, week, previousWeek, weekly } = data;
   const canCompare = previousWeek.adDays === 7;
@@ -83,7 +111,7 @@ export function formatAdsReport(data: AdsReportData, insights: AdsInsights | nul
       );
     }
   }
-  out.push("", "GOOGLE ADS", "Ще не під'єднано до Kresco, цифр немає.");
+  out.push("", "GOOGLE ADS · Англійський сайт", ...googleLines(data));
 
   if (weekly) {
     out.push("", `ЛІДИ: ${week.totalLeads} проти ${previousWeek.totalLeads} тижнем раніше`);
